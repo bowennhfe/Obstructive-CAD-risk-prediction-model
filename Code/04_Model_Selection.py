@@ -1377,8 +1377,10 @@ with open(ci_note_path, "w", encoding="utf-8") as _f:
         f"  = N_REPEATS={N_REPEATS} 次重复嵌套 CV 的重复级经验标准误，区间为 均值 ± 1.96×SE，"
         "SE = SD(重复级 OOF 指标)/sqrt(N_REPEATS)。\n"
         "  它反映「外层数据划分」的敏感性，不是抽样置信区间。\n"
-        "对比：05_Model_Development.py 中外部队列（Temporal / Geographical）的 95% CI 为 "
-        "BCa bootstrap（反映样本抽样不确定性）。\n"
+        "对比：05_Model_Development.py 中 Derivation apparent (Raw) 行与所有外部队列"
+        "（Temporal / Geographical，Raw 或 Recalibrated）的 95% CI 为 BCa bootstrap"
+        "（1000 次重抽 + jackknife，反映样本抽样不确定性）。\n"
+        "05 中 Optimism-Corrected (Nested-CV) 行的 95% CI 与本文件同口径（重复级经验标准误）。\n"
         "两类区间含义不同，不可直接比较区间宽度；"
         "nested_cv_oof_bca_ci.csv 另提供 repeat 1 OOF 的 BCa CI 作对照，仅用于口径对照。\n"
     )

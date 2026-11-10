@@ -214,32 +214,44 @@ plot_subgroup_forest <- function(model_name) {
   # 颜色
   df$point_color <- ifelse(df$Signif_Worse_FDR, COL_RED, COL_DERIV)
   
-  # ---- 计算 O/E 比率 ----
-  overall_prev <- sum(df$N_Pos) / sum(df$N)
-  oe_list <- lapply(seq_len(nrow(df)), function(i) {
-    n_pos <- df$N_Pos[i]
-    n <- df$N[i]
-    obs_rate <- n_pos / n
-    oe <- obs_rate / overall_prev
-    # Wilson CI for obs_rate, then divide by overall_prev
-    if (n > 0) {
-      z <- qnorm(0.975)
-      p_hat <- n_pos / n
-      denom <- 1 + z^2 / n
-      center <- (p_hat + z^2 / (2 * n)) / denom
-      margin <- z * sqrt((p_hat * (1 - p_hat) + z^2 / (4 * n)) / n) / denom
-      ci_lower <- (center - margin) / overall_prev
-      ci_upper <- (center + margin) / overall_prev
-    } else {
-      ci_lower <- NA
-      ci_upper <- NA
-    }
-    data.frame(OE = oe, OE_CI_lower = ci_lower, OE_CI_upper = ci_upper)
-  })
-  oe_df <- bind_rows(oe_list)
-  df$OE <- oe_df$OE
-  df$OE_CI_lower <- oe_df$OE_CI_lower
-  df$OE_CI_upper <- oe_df$OE_CI_upper
+  # ---- O/E 比率（标准定义：observed / expected） ----
+  # 05 已在 Python 端按「亚组观察事件数 / 该亚组模型预测概率之和」计算并做患者级
+  # bootstrap（2000 次），此处直接读取；旧版 CSV 若缺列则回退并明确标注。
+  if (all(c("O_Observed", "E_Expected", "OE") %in% names(df))) {
+    df$OE <- as.numeric(df$OE)
+    df$OE_CI_lower <- as.numeric(df$OE_CI_Lower)
+    df$OE_CI_upper <- as.numeric(df$OE_CI_Upper)
+    oe_note <- "O/E = observed events / sum of model-predicted risks within subgroup"
+  } else {
+    warning(paste0("Subgroup CSV lacks O_Observed/E_Expected/OE columns; falling back to ",
+                   "relative event rate (subgroup / pooled). Re-run 05 to get true O/E."))
+    overall_prev <- sum(df$N_Pos) / sum(df$N)
+    oe_list <- lapply(seq_len(nrow(df)), function(i) {
+      n_pos <- df$N_Pos[i]
+      n <- df$N[i]
+      obs_rate <- n_pos / n
+      # Wilson CI for obs_rate, then divide by overall_prev
+      if (n > 0) {
+        z <- qnorm(0.975)
+        p_hat <- n_pos / n
+        denom <- 1 + z^2 / n
+        center <- (p_hat + z^2 / (2 * n)) / denom
+        margin <- z * sqrt((p_hat * (1 - p_hat) + z^2 / (4 * n)) / n) / denom
+        ci_lower <- (center - margin) / overall_prev
+        ci_upper <- (center + margin) / overall_prev
+      } else {
+        ci_lower <- NA
+        ci_upper <- NA
+      }
+      data.frame(OE = obs_rate / overall_prev,
+                 OE_CI_lower = ci_lower, OE_CI_upper = ci_upper)
+    })
+    oe_df <- bind_rows(oe_list)
+    df$OE <- oe_df$OE
+    df$OE_CI_lower <- oe_df$OE_CI_lower
+    df$OE_CI_upper <- oe_df$OE_CI_upper
+    oe_note <- "Relative event rate = subgroup event rate / pooled event rate (legacy)"
+  }
   
   # 标签列
   df$N_label <- sprintf("%d/%d", df$N_Pos, df$N)
@@ -255,8 +267,8 @@ plot_subgroup_forest <- function(model_name) {
   # 右侧文本 x 坐标（超出数据范围）；列间距须与 plot.margin 宽度匹配，
   # 否则第三列（O/E）会落到画布外被完全裁掉
   x_text_start <- 1.03
-  x_text_auc  <- 1.18
-  x_text_oe   <- 1.42
+  x_text_auc  <- 1.22
+  x_text_oe   <- 1.45
   
   # 检测主类别变化位置，添加分隔线
   sep_y <- c()
@@ -306,10 +318,10 @@ plot_subgroup_forest <- function(model_name) {
                        labels = scales::label_number(accuracy = 0.1)) +
     scale_y_continuous(breaks = df$y_pos, labels = df$Subgroup) +
     coord_cartesian(xlim = c(x_lo, 0.95), clip = "off") +
-    # overall_prev = sum(N_Pos)/sum(N)：各亚组（Age/Gender/HTN 各组均完整划分
-    # 该队列）汇总后即 Geographical 队列的总体事件率
     labs(x = "AUC (95% CI)", y = NULL,
-         caption = "Expected = N × pooled event rate across the Geographical cohort; O/E < 1 indicates lower observed event rate than pooled.") +
+         caption = paste0(oe_note,
+                          "; O/E < 1 indicates observed events lower than model-predicted ",
+                          "(Geographical cohort, calibrated probabilities).")) +
     theme_bw(base_size = FONT_LABEL, base_family = "sans") +
     theme(
       plot.title = element_blank(),
@@ -324,7 +336,7 @@ plot_subgroup_forest <- function(model_name) {
       plot.margin = margin(10, 400, 5, 5)
     )
   
-  plot_height <- max(4.5, nrow(df) * 0.45 + 1.2)
+  plot_height <- max(5.5, nrow(df) * 0.55 + 2.0)
   save_sci_plot(p, paste0("Subgroup_Forest_Plot_", model_name),
                 width = 11.0, height = plot_height, dpi_type = "line")
   cat("  Subgroup forest plot done.\n")
@@ -446,19 +458,15 @@ plot_clinical_impact <- function(model_name) {
     scale_color_manual(values = cohort_colors) +
     scale_fill_manual(values = cohort_colors) +
     scale_linetype_manual(values = c("Derivation" = "solid", "Temporal" = "solid", "Geographical" = "solid")) +
-    labs(x = "Threshold Probability",
-         title = paste("Clinical Impact Curve —", model_name),
-         subtitle = paste("Bars: High-risk patients (opacity); Solid lines: True positives (left axis)",
-                          "Dashed lines: PPV (right axis); Derivation uses apparent raw probabilities",
-                          "Temporal/Geographical use recalibrated probabilities", sep = "\n")) +
+    labs(x = "Threshold Probability") +
     theme_bw(base_size = FONT_LABEL, base_family = "sans") +
     theme(
       legend.position = "bottom",
       legend.box = "horizontal",
       legend.title = element_blank(),
       legend.text = element_text(size = FONT_LEGEND - 1),
-      plot.title = element_text(size = FONT_TITLE),
-      plot.subtitle = element_text(size = FONT_LABEL),
+      plot.title = element_blank(),
+      plot.subtitle = element_blank(),
       axis.title = element_text(color = "black", size = FONT_LABEL),
       axis.text = element_text(size = FONT_TICK),
       panel.grid.minor = element_blank(),
@@ -557,8 +565,8 @@ plot_calibration_curves <- function(model_name, use_calibrated = TRUE, file_suff
   # 一致，图例统一标注 "apparent raw"，避免与校准后口径混淆。
   # 图例标签拆成两行，避免长文本在右侧超出画布被裁切
   brier_labels <- setNames(
-    sprintf("%s\n(Brier = %.3f%s)", brier_scores$Cohort, brier_scores$Brier,
-            ifelse(brier_scores$Cohort == "Derivation", ", apparent raw", "")),
+    sprintf("%s (Brier %.3f%s)", brier_scores$Cohort, brier_scores$Brier,
+            ifelse(brier_scores$Cohort == "Derivation", ", raw", "")),
     brier_scores$Cohort
   )
   
@@ -675,7 +683,6 @@ plot_calibration_curves <- function(model_name, use_calibrated = TRUE, file_suff
   # 重命名为论文最终文件名）
   #   file_suffix=="" & use_calibrated==FALSE -> Calibration_Curves_Pre_Calibration_*
   #   file_suffix=="" & use_calibrated==TRUE  -> Calibration_Curves_*（Platt）
-  #   file_suffix=="_intercept_recalibrated"  -> Calibration_Curves_Intercept_*
   if (file_suffix == "_intercept_recalibrated") {
     tmp_suffix <- "_Intercept"
   } else if (use_calibrated) {
@@ -781,15 +788,17 @@ plot_dca_curves <- function(model_name, use_calibrated = TRUE, file_suffix = "")
   make_treat_all <- function(prev) {
     prev - (1 - prev) * (thresholds / (1 - thresholds))
   }
-  # Ideal 参考线：完美预测模型的净收益恒等于患病率（TP=n_events, FP=0）。
-  # 使用 Derivation 患病率作为统一上界参考（模型与校准器均在 Derivation 开发）。
-  ideal_prev <- if (!is.null(prev_list[["Derivation"]])) prev_list[["Derivation"]] else unlist(prev_list)[1]
+  # Ideal 参考线：完美预测模型的净收益恒等于「该队列自身」的患病率
+  # （TP=n_events, FP=0）。每个队列画各自的 Ideal 线；若统一用 Derivation
+  # 患病率，会高估低患病率队列的理论上限。三条线同色虚线、不进入图例，
+  # 由图注说明，避免图例为同一颜色重复三次。
+  ideal_df <- do.call(rbind, lapply(names(prev_list), function(nm) {
+    data.frame(Threshold = thresholds, Net_Benefit = prev_list[[nm]],
+               Cohort = nm, stringsAsFactors = FALSE)
+  }))
   baseline_list <- list(
     data.frame(Threshold = thresholds, Net_Benefit = 0,
-               Strategy = "Treat None", stringsAsFactors = FALSE),
-    data.frame(Threshold = thresholds,
-               Net_Benefit = rep(ideal_prev, length(thresholds)),
-               Strategy = "Ideal (perfect)", stringsAsFactors = FALSE)
+               Strategy = "Treat None", stringsAsFactors = FALSE)
   )
   for (nm in names(prev_list)) {
     baseline_list[[length(baseline_list) + 1]] <- data.frame(
@@ -799,7 +808,6 @@ plot_dca_curves <- function(model_name, use_calibrated = TRUE, file_suffix = "")
   
   # ---- 合并全部曲线 ----
   strategy_levels <- c(
-    "Ideal (perfect)",
     "Treat None",
     "Treat All (Derivation)", "Derivation",
     "Treat All (Temporal)", "Temporal",
@@ -811,7 +819,6 @@ plot_dca_curves <- function(model_name, use_calibrated = TRUE, file_suffix = "")
   # ---- 色盲友好配色方案 ----
   # Derivation = 蓝色 #1f77b4, Temporal = 橙色 #ff7f0e, Geographical = 绿色 #2ca02c
   all_colors <- c(
-    "Ideal (perfect)"        = "darkred",
     "Treat None"             = "black",
     "Treat All (Derivation)" = "gray30",
     "Derivation"             = COL_DERIV,   # 蓝色 #1f77b4
@@ -821,14 +828,12 @@ plot_dca_curves <- function(model_name, use_calibrated = TRUE, file_suffix = "")
     "Geographical"           = COL_GEO      # 绿色 #2ca02c
   )
   all_linetypes <- c(
-    "Ideal (perfect)" = "dotted",
     "Treat None" = "dashed",  # 黑色虚线：所有不治疗，净获益恒 0
     "Treat All (Derivation)" = "solid", "Derivation" = "solid",
     "Treat All (Temporal)" = "solid", "Temporal" = "solid",
     "Treat All (Geographical)" = "solid", "Geographical" = "solid"
   )
   all_sizes <- c(
-    "Ideal (perfect)" = 0.7,
     "Treat None" = 0.5,
     "Treat All (Derivation)" = 0.8, "Derivation" = 1.2,
     "Treat All (Temporal)" = 0.8, "Temporal" = 1.2,
@@ -837,7 +842,7 @@ plot_dca_curves <- function(model_name, use_calibrated = TRUE, file_suffix = "")
   
   # 图例标签：Derivation 曲线使用 apparent raw 概率（calibrated 为 in-sample，过度乐观）
   strategy_labels <- ifelse(names(all_colors) == "Derivation",
-                            "Derivation (apparent raw)", names(all_colors))
+                            "Derivation (raw)", names(all_colors))
   
   # ---- 曲线同色填充区域：各队列模型 NB > max(Treat None=0, Treat All) 的临床价值区间 ----
   region_colors <- c(
@@ -874,18 +879,23 @@ plot_dca_curves <- function(model_name, use_calibrated = TRUE, file_suffix = "")
     geom_line(data = all_lines, aes(x = Threshold, y = Net_Benefit,
                                     color = Strategy, linetype = Strategy,
                                     linewidth = Strategy)) +
+    # 每队列各自的 Ideal（完美）线：同色虚线，不进入图例（由图注说明）
+    geom_line(data = ideal_df,
+              aes(x = Threshold, y = Net_Benefit, group = Cohort),
+              color = "darkred", linetype = "dotted", linewidth = 0.7,
+              show.legend = FALSE) +
     scale_color_manual(name = NULL, values = all_colors, breaks = names(all_colors),
                        labels = strategy_labels) +
     scale_linetype_manual(name = NULL, values = all_linetypes) +
     scale_linewidth_manual(name = NULL, values = all_sizes) +
     scale_fill_manual(name = NULL, values = region_colors, breaks = names(region_colors),
                       labels = ifelse(names(region_colors) == "Derivation",
-                                      "Derivation (apparent raw)", names(region_colors))) +
+                                      "Derivation (raw)", names(region_colors))) +
     coord_cartesian(xlim = c(0, 0.80), ylim = c(y_lo, y_hi)) +
     scale_x_continuous(limits = c(0, 0.80), breaks = seq(0, 0.8, by = 0.1),
                        labels = scales::label_number(accuracy = 0.1)) +
     labs(x = "Threshold Probability", y = "Net Benefit",
-         caption = "Ideal (perfect) reference shown at Derivation prevalence only; each cohort's Treat-All baseline uses its own prevalence.") +
+         caption = "Dotted dark-red: ideal NB at each cohort's prevalence; Treat-All is cohort-specific.") +
     guides(
       color = guide_legend(override.aes = list(linewidth = 1.2), order = 1),
       fill = guide_legend(override.aes = list(alpha = 0.35), order = 2),
@@ -900,9 +910,9 @@ plot_dca_curves <- function(model_name, use_calibrated = TRUE, file_suffix = "")
       legend.position = leg_pos,
       legend.justification = c(0.5, 0.5),
       legend.background = element_rect(fill = "white", color = "gray80", linewidth = 0.3),
-      legend.text = element_text(size = FONT_LEGEND - 1),
-      legend.key.size = unit(0.4, "cm"),
-      legend.spacing.y = unit(0.02, "cm"),
+      legend.text = element_text(size = FONT_LEGEND - 2),
+      legend.key.size = unit(0.35, "cm"),
+      legend.spacing.y = unit(0.01, "cm"),
       panel.grid.minor = element_blank(),
       panel.grid.major = element_line(linewidth = 0.3, color = "gray90"),
       panel.border = element_blank(),
@@ -913,7 +923,6 @@ plot_dca_curves <- function(model_name, use_calibrated = TRUE, file_suffix = "")
   # 重命名为论文最终文件名）
   #   file_suffix=="" & use_calibrated==FALSE -> DCA_Curves_Pre_Calibration_*
   #   file_suffix=="" & use_calibrated==TRUE  -> DCA_Curves_*（Platt）
-  #   file_suffix=="_intercept_recalibrated"  -> DCA_Curves_Intercept_*
   if (file_suffix == "_intercept_recalibrated") {
     tmp_suffix <- "_Intercept"
   } else if (use_calibrated) {
@@ -1091,8 +1100,8 @@ plot_continuous_nb <- function(model_name) {
   
   # 图例标签拆成两行（AUC-NB 单独一行），避免超长文本超出画布右缘
   legend_labels <- sapply(names(auc_info), function(n) {
-    suffix <- if (n == "Derivation") " (apparent raw)" else ""
-    sprintf("%s%s\n(AUC-NB = %.3f)", n, suffix, auc_info[n])
+    suffix <- if (n == "Derivation") " (raw)" else ""
+    sprintf("%s%s (AUC-NB %.3f)", n, suffix, auc_info[n])
   })
   
   all_lines <- rbind(
@@ -1174,12 +1183,12 @@ plot_continuous_nb <- function(model_name) {
       plot.title = element_blank(),
       axis.title = element_text(size = FONT_LABEL),
       axis.text = element_text(size = FONT_TICK),
-      legend.position = c(0.80, 0.78),
+      legend.position = c(0.80, 0.88),
       legend.justification = c(0.5, 0.5),
       legend.background = element_rect(fill = "white", color = "gray80", linewidth = 0.3),
-      legend.text = element_text(size = FONT_LEGEND - 1),
-      legend.key.size = unit(0.45, "cm"),
-      legend.spacing.y = unit(0.02, "cm"),
+      legend.text = element_text(size = FONT_LEGEND - 2),
+      legend.key.size = unit(0.35, "cm"),
+      legend.spacing.y = unit(0.01, "cm"),
       panel.grid.minor = element_blank(),
       panel.grid.major = element_line(linewidth = 0.3, color = "gray90"),
       panel.border = element_blank(),
@@ -1283,7 +1292,7 @@ plot_net_intervention_avoided <- function(model_name) {
                        labels = scales::label_number(accuracy = 0.1)) +
     labs(x = "Threshold Probability",
          y = "Net Interventions Avoided (per 100 patients)",
-         color = "Cohort") +
+         color = NULL) +
     theme_bw(base_size = FONT_LABEL, base_family = "sans") +
     theme(
       plot.title = element_blank(),

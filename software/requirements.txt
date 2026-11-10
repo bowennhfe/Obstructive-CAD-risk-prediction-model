@@ -1,0 +1,9 @@
+# Runtime dependencies for the risk calculator.
+#   python -m pip install -r requirements.txt
+
+PySide6>=6.6
+numpy>=1.24
+pandas>=2.0
+
+# Only needed for `python build_exe.py`
+pyinstaller>=6.0

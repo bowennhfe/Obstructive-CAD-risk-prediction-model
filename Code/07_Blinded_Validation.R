@@ -14,8 +14,8 @@
 #
 # 输入（Blinded Validation/）：
 #   - temporal_mode.txt             (calibration | merge)
-#   - blinded_predictions.csv   (label, prob_blind_raw[, prob_blind_retrained])
-#   - temporal_predictions.csv      (label, prob_blind_raw[, prob_blind_retrained])
+#   - blinded_predictions.csv       (label, prob_blind_raw[, prob_blind_retrained])
+#   - temporal_predictions.csv      (label, prob_raw[, prob_blind_retrained])
 #   - Model Selection/model_selection_metrics.csv          —— 推荐模型 + 原始最优截断值
 # 输出：
 #   - calibration 模式 → Blinded Validation/R_outputs/
@@ -153,7 +153,7 @@ tempd <- read.csv(file.path(BLIND_DIR, "temporal_predictions.csv"), stringsAsFac
 y     <- as.integer(pred$label)
 p_raw <- as.numeric(pred$prob_blind_raw)
 y_t   <- as.integer(tempd$label)
-p_t   <- as.numeric(tempd$prob_blind_raw)
+p_t   <- as.numeric(tempd$prob_raw)
 
 # 原始最优截断值（来自 04）
 cutoff_raw <- 0.5
@@ -198,6 +198,8 @@ if (TEMPORAL_MODE == "merge") {
 # =============================================================================
 if (TEMPORAL_MODE == "merge") {
   cat("\n=== Recalibration skipped (Temporal is part of the training set) ===\n")
+  if (file.exists(file.path(BLIND_DIR, "blinded_calibrator.csv")))
+    cat("  NOTE: 检测到遗留 blinded_calibrator.csv，merge 模式按设计不读取（模型重训已内嵌校准）\n")
   qlogis_safe <- function(p, eps = 1e-6) qlogis(pmin(pmax(p, eps), 1 - eps))
   cal_a <- NA_real_; cal_b <- NA_real_
   CAL_SOURCE <- "(none: Temporal is part of the training set)"
@@ -268,11 +270,6 @@ calib_slope_intercept <- function(y, p) {
   fit <- glm(y ~ qlogis_safe(p), family = binomial())
   c(slope = unname(coef(fit)[2]), intercept = unname(coef(fit)[1]))
 }
-# 自适应分箱数：n < 50 时 g = max(3, min(10, n %/% 5))，避免稀疏队列每个 HL 箱
-# 期望事件过少导致卡方近似失效；n >= 50 时沿用 g = 10 与 05/07 Python 一致。
-hl_bins_for_n <- function(n) if (n < 50) max(3, min(10, n %/% 5)) else 10
-hl_test_adaptive <- function(y, p) hl_test(y, p, g = hl_bins_for_n(length(y)))
-
 hl_test <- function(y, p, g = 10) {
   br <- unique(quantile(p, probs = seq(0, 1, length.out = g + 1), na.rm = TRUE))
   if (length(br) < 3) return(c(chi2 = NA, df = NA, p = NA))
@@ -286,6 +283,10 @@ hl_test <- function(y, p, g = 10) {
   pv <- if (df > 0) 1 - pchisq(chi2, df) else NA
   c(chi2 = chi2, df = df, p = pv)
 }
+# 自适应分箱数：n < 50 时 g = max(3, min(10, n %/% 5))，避免稀疏队列每个 HL 箱
+# 期望事件过少导致卡方近似失效；n >= 50 时沿用 g = 10 与 05/07 Python 一致。
+hl_bins_for_n <- function(n) if (n < 50) max(3, min(10, n %/% 5)) else 10
+hl_test_adaptive <- function(y, p) hl_test(y, p, g = hl_bins_for_n(length(y)))
 clinical_metrics <- function(y, p, cutoff) {
   pred <- as.integer(p >= cutoff)
   tp <- sum(pred == 1 & y == 1); tn <- sum(pred == 0 & y == 0)
@@ -323,7 +324,7 @@ cat("\n=== Metrics ===\n")
 # 每套结果只算一次，后续报告复用（避免重复跑 AUC bootstrap / HL 分箱）
 row_cal <- metrics_row(y, p_cal_vals, cutoff_cal, STATUS_B)
 row_raw <- metrics_row(y, p_raw, cutoff_raw, STATUS_A)
-summary_df <- rbind(row_cal, row_raw)
+summary_df <- rbind(row_raw, row_cal)
 rownames(summary_df) <- NULL
 write.csv(summary_df, file.path(OUTPUT_DIR, "Blinded_Validation_Summary.csv"), row.names = FALSE)
 print(summary_df[, c("Cohort","Calibration_Status","N","Events","AUC","AUPRC","Brier","Calib_Slope")])
@@ -373,24 +374,28 @@ a_raw <- auc_ci(y, p_raw)
 if (TEMPORAL_MODE == "merge") {
   roc_df <- rbind(
     transform(roc_coords(y, p_raw),
-              Curve = sprintf("%s\n(AUC=%.3f, %.3f-%.3f)", LAB_A_SHORT, a_raw$auc, a_raw$lo, a_raw$hi)),
+              Curve = sprintf("%s (AUC %.3f, %.3f-%.3f)", LAB_A_SHORT, a_raw$auc, a_raw$lo, a_raw$hi)),
     transform(roc_coords(y, p_cal_vals),
-              Curve = sprintf("%s\n(AUC=%.3f, %.3f-%.3f)", LAB_B_SHORT, a_cal$auc, a_cal$lo, a_cal$hi))
+              Curve = sprintf("%s (AUC %.3f, %.3f-%.3f)", LAB_B_SHORT, a_cal$auc, a_cal$lo, a_cal$hi))
   )
   roc_cols <- setNames(c(COL_RAW, COL_CAL), unique(roc_df$Curve))
 } else {
   roc_df <- roc_coords(y, p_cal_vals)
-  roc_df$Curve <- sprintf("Blinded AUC=%.3f (%.3f-%.3f)", a_cal$auc, a_cal$lo, a_cal$hi)
+  roc_df$Curve <- sprintf("Blinded (AUC %.3f, %.3f-%.3f)", a_cal$auc, a_cal$lo, a_cal$hi)
   roc_cols <- setNames(COL_CAL, unique(roc_df$Curve))
 }
+roc_caption <- if (TEMPORAL_MODE == "merge") NULL else
+  "Raw = recalibrated (Platt monotone)"
 p_roc <- ggplot(roc_df, aes(fpr, tpr, color = Curve)) +
   geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "gray40", linewidth = 0.6) +
   geom_line(linewidth = 1.1) +
   scale_color_manual(name = NULL, values = roc_cols) +
   coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
-  labs(x = "1 - Specificity", y = "Sensitivity", title = "(A) ROC Curve") +
+  labs(x = "1 - Specificity", y = "Sensitivity", title = "(A)",
+       caption = roc_caption) +
   theme_sci() +
-  theme(plot.title = element_text(size = FONT_LABEL, face = "bold", hjust = 0.5),
+  theme(plot.title = element_text(size = FONT_LABEL, face = "bold", hjust = 0),
+        plot.caption = element_text(size = FONT_LEGEND - 2, hjust = 0.5, color = "gray30"),
         legend.position = c(0.98, 0.02), legend.justification = c(1, 0),
         legend.text = element_text(size = FONT_LEGEND - 2),
         legend.key.height = unit(16, "pt"))
@@ -431,10 +436,10 @@ plot_calibration <- function(y, p, hl_p, base_name) {
     geom_point(color = COL_CAL, shape = 16, size = 2.6) +
     coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
     labs(x = "Mean Predicted Probability", y = "Observed Proportion",
-         title = lab) +
+         caption = lab) +
     theme_sci() + theme(legend.position = "none",
-                        plot.title = element_text(size = FONT_LABEL - 1, hjust = 0.5,
-                                                  face = "plain"))
+                        plot.caption = element_text(size = FONT_LEGEND - 2,
+                                                    hjust = 0.5, color = "gray30"))
   save_sci_plot(pb, base_name, 6.5, 6.0, "color")
 }
 plot_calibration(y, p_raw, hl_raw["p"], paste0("Blinded_Calibration_Curves", SFX_A, "_", model_name))
@@ -475,7 +480,9 @@ plot_dca <- function(y, p, base_name) {
     coord_cartesian(ylim = c(y_lo, y_hi)) +
     labs(x = "Threshold Probability", y = "Net Benefit") +
     guides(color = guide_legend(override.aes = list(linewidth = 1.2)), linetype = "none", linewidth = "none") +
-    theme_sci() + theme(legend.position = c(0.80, 0.80), legend.justification = c(0.5, 0.5))
+    theme_sci() + theme(legend.position = c(0.80, 0.80), legend.justification = c(0.5, 0.5),
+                        legend.text = element_text(size = FONT_LEGEND - 2),
+                        legend.key.height = unit(14, "pt"))
   save_sci_plot(pd, base_name, 7.0, 6.0, "line")
 }
 plot_dca(y, p_raw, paste0("Blinded_DCA_Curves", SFX_A, "_", model_name))
@@ -493,9 +500,10 @@ plot_cm <- function(y, p, cutoff, base_name) {
     geom_text(aes(label = Freq), size = 6, fontface = "bold",
               color = ifelse(tab$Freq > max(tab$Freq) / 2, "white", "black")) +
     scale_fill_gradient(low = "#D6E4F0", high = "#1f4e79", guide = "none") +
-    labs(x = NULL, y = NULL, title = sprintf("Confusion Matrix (cutoff=%.3f)", cutoff)) +
+    labs(x = NULL, y = NULL, caption = sprintf("Cutoff = %.3f", cutoff)) +
     theme_minimal(base_size = FONT_LABEL, base_family = "sans") +
-    theme(plot.title = element_text(size = FONT_TITLE - 2, hjust = 0.5))
+    theme(plot.caption = element_text(size = FONT_LEGEND - 1, hjust = 0.5,
+                                      color = "gray30"))
   save_sci_plot(pcm, base_name, 5.5, 4.5, "color")
 }
 plot_cm(y, p_raw, cutoff_raw, paste0("Blinded_ConfusionMatrix", SFX_A))
@@ -511,11 +519,11 @@ pr_coords <- function(y, p) {
 ap_cal <- auprc(y, p_cal_vals); ap_raw <- auprc(y, p_raw)
 if (TEMPORAL_MODE == "merge") {
   pr_df <- rbind(
-    transform(pr_coords(y, p_raw), Curve = sprintf("%s\n(AUPRC=%.3f)", LAB_A_SHORT, ap_raw)),
-    transform(pr_coords(y, p_cal_vals), Curve = sprintf("%s\n(AUPRC=%.3f)", LAB_B_SHORT, ap_cal))
+    transform(pr_coords(y, p_raw), Curve = sprintf("%s (AUPRC %.3f)", LAB_A_SHORT, ap_raw)),
+    transform(pr_coords(y, p_cal_vals), Curve = sprintf("%s (AUPRC %.3f)", LAB_B_SHORT, ap_cal))
   )
   pr_cols <- setNames(c(COL_RAW, COL_CAL), unique(pr_df$Curve))
-  pr_title <- "(B) Precision-Recall"
+  pr_title <- "(B)"
   p_pr <- ggplot(pr_df, aes(Recall, Precision, color = Curve)) +
     geom_line(linewidth = 1.2) +
     scale_color_manual(name = NULL, values = pr_cols) +
@@ -523,17 +531,21 @@ if (TEMPORAL_MODE == "merge") {
           legend.key.height = unit(16, "pt"))
 } else {
   pr_df <- pr_coords(y, p_cal_vals)
-  pr_title <- sprintf("(B) Precision-Recall (AUPRC = %.3f)", ap_cal)
+  pr_title <- "(B)"
   p_pr <- ggplot(pr_df, aes(Recall, Precision)) +
     geom_line(color = COL_CAL, linewidth = 1.2)
 }
+pr_caption <- if (TEMPORAL_MODE == "merge") NULL else
+  sprintf("AUPRC = %.3f; Raw = recalibrated (Platt monotone)", ap_cal)
 p_pr <- p_pr +
   geom_hline(yintercept = mean(y), linetype = "dashed", color = "gray40", linewidth = 0.7) +
   annotate("text", x = 0.98, y = mean(y) + 0.03, hjust = 1, size = 3.4, color = "gray30",
            label = sprintf("Baseline = %.3f", mean(y))) +
   coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
-  labs(x = "Recall (Sensitivity)", y = "Precision (PPV)", title = pr_title) +
-  theme_sci() + theme(plot.title = element_text(size = FONT_LABEL, face = "bold", hjust = 0.5))
+  labs(x = "Recall (Sensitivity)", y = "Precision (PPV)", title = pr_title,
+       caption = pr_caption) +
+  theme_sci() + theme(plot.title = element_text(size = FONT_LABEL, face = "bold", hjust = 0),
+                      plot.caption = element_text(size = FONT_LEGEND - 2, hjust = 0.5, color = "gray30"))
 
 # ---- 7.6b ROC (AUC) + PR (AUPRC) 融合为双图 ----
 disc <- p_roc + p_pr
@@ -562,8 +574,8 @@ bins_cal <- make_cal_bins(y, p_cal_vals); bins_cal$Set <- LAB_B_LEG
 bins_all <- rbind(bins_raw, bins_cal)
 bins_all$Set <- factor(bins_all$Set, levels = c(LAB_A_LEG, LAB_B_LEG))
 lab_map <- setNames(
-  c(sprintf("%s (Brier=%.3f, HL p=%.3f)", LAB_A_LEG, mean((y - p_raw)^2), hl_raw["p"]),
-    sprintf("%s (Brier=%.3f, HL p=%.3f)", LAB_B_LEG, mean((y - p_cal_vals)^2), hl_cal["p"])),
+  c(sprintf("%s (Brier %.3f)", LAB_A_LEG, mean((y - p_raw)^2)),
+    sprintf("%s (Brier %.3f)", LAB_B_LEG, mean((y - p_cal_vals)^2))),
   c(LAB_A_LEG, LAB_B_LEG)
 )
 p_comp_cal <- ggplot(bins_all, aes(pp, obs, color = Set)) +
@@ -573,7 +585,7 @@ p_comp_cal <- ggplot(bins_all, aes(pp, obs, color = Set)) +
                      values = setNames(c(COL_RAW, COL_CAL), c(LAB_A_LEG, LAB_B_LEG)),
                      labels = function(x) lab_map[x]) +
   coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
-  labs(x = "Mean Predicted Probability", y = "Observed Proportion", title = "(A) Calibration") +
+  labs(x = "Mean Predicted Probability", y = "Observed Proportion", title = "(A)") +
   theme_sci() + theme(plot.title = element_text(size = FONT_LABEL, face = "bold"),
                       legend.position = c(0.98, 0.02), legend.justification = c(1, 0),
                       legend.text = element_text(size = FONT_LEGEND - 3))
@@ -614,7 +626,7 @@ p_comp_dca <- ggplot(ddf2, aes(Threshold, Net_Benefit, color = Strategy, linetyp
   scale_x_continuous(limits = c(0, 0.80), breaks = seq(0, 0.8, by = 0.1)) +
   coord_cartesian(ylim = c(min(-0.10, min(ddf2$Net_Benefit[ddf2$Strategy %in% lvl_disp[3:4]], na.rm = TRUE) - 0.02),
                            max(prev2, 0.05) * 1.1 + 0.02)) +
-  labs(x = "Threshold Probability", y = "Net Benefit", title = "(B) Decision Curve") +
+  labs(x = "Threshold Probability", y = "Net Benefit", title = "(B)") +
   theme_sci() + theme(plot.title = element_text(size = FONT_LABEL, face = "bold"),
                       legend.position = c(0.98, 0.98), legend.justification = c(1, 1))
 comp <- p_comp_cal + p_comp_dca
@@ -663,14 +675,14 @@ rep_lines <- c(
   sprintf("  %s", fmt_m(m_raw)),
   sprintf("  Acc=%.3f, Sens=%.3f, Spec=%.3f, PPV=%.3f, NPV=%.3f, F1=%.3f",
           m_raw$Accuracy, m_raw$Sensitivity, m_raw$Specificity, m_raw$PPV, m_raw$NPV, m_raw$F1),
-  sprintf("  Calib slope=%.3f, intercept=%.3f | HL chi2=%.3f, p=%.4f",
+  sprintf("  Calib slope=%.3f, intercept(slope-free)=%.3f | HL chi2=%.3f, p=%.4f",
           m_raw$Calib_Slope, m_raw$Calib_Intercept, m_raw$HL_chi2, m_raw$HL_p),
   "",
   sprintf("=== [Set 2] %s ===", STATUS_B),
   sprintf("  %s", fmt_m(m_cal)),
   sprintf("  Acc=%.3f, Sens=%.3f, Spec=%.3f, PPV=%.3f, NPV=%.3f, F1=%.3f",
           m_cal$Accuracy, m_cal$Sensitivity, m_cal$Specificity, m_cal$PPV, m_cal$NPV, m_cal$F1),
-  sprintf("  Calib slope=%.3f, intercept=%.3f | HL chi2=%.3f, p=%.4f",
+  sprintf("  Calib slope=%.3f, intercept(slope-free)=%.3f | HL chi2=%.3f, p=%.4f",
           m_cal$Calib_Slope, m_cal$Calib_Intercept, m_cal$HL_chi2, m_cal$HL_p),
   sprintf("  Delta AUC=%.4f, Delta AUPRC=%.4f (Set 2 - Set 1)", m_cal$AUC - m_raw$AUC, m_cal$AUPRC - m_raw$AUPRC),
   "",

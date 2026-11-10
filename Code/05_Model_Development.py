@@ -132,6 +132,14 @@ def _r_make_names(name):
     import re as _re
     return _re.sub(r"[^A-Za-z0-9_.]", ".", str(name))
 
+
+def display_feature_name(name):
+    """图表/报告展示用特征名：去掉 one-hot 后缀 '_1'（如 gender_1 → gender）。
+
+    仅影响展示；内部特征矩阵、模型系数、缓存仍使用原始列名，避免破坏对齐。
+    """
+    return name[:-2] if str(name).endswith("_1") else str(name)
+
 # =============================================================================
 # Global Configuration
 # =============================================================================
@@ -355,8 +363,14 @@ def compute_metrics(y_true, y_prob, cutoff):
 
     prob_clip = np.clip(y_prob, 1e-6, 1 - 1e-6)
     logit_prob = np.log(prob_clip / (1 - prob_clip))
+    # Calib_Intercept = calibration-in-the-large（slope 固定为 1 的截距）；
+    # Calib_Slope 与 Calib_Intercept_SlopeFree 来自同一个 slope 自由的 GLM
+    #   logit(y) = a + b·logit(p)；三者不应被当作同一模型的参数混读。
     calib_intercept = sm.GLM(y_true, np.ones((len(y_true), 1)), family=sm.families.Binomial(), offset=logit_prob).fit().params[0]
-    calib_slope = sm.GLM(y_true, sm.add_constant(logit_prob), family=sm.families.Binomial()).fit().params[1]
+    cal_glm = sm.GLM(y_true, sm.add_constant(logit_prob),
+                     family=sm.families.Binomial()).fit()
+    calib_intercept_slopefree = cal_glm.params[0]
+    calib_slope = cal_glm.params[1]
 
     # Bootstrap 95% CI for Calibration Slope
     rng = np.random.RandomState(123)
@@ -385,6 +399,7 @@ def compute_metrics(y_true, y_prob, cutoff):
         "PPV": precision_score(y_true, y_pred, zero_division=0),
         "NPV": tn / (tn + fn) if (tn + fn) > 0 else 0.0,
         "Calib_Intercept": calib_intercept,
+        "Calib_Intercept_SlopeFree": calib_intercept_slopefree,
         "Calib_Slope": calib_slope,
         "Calib_Slope_CI_Lower": slope_ci_lo,
         "Calib_Slope_CI_Upper": slope_ci_hi,
@@ -551,10 +566,9 @@ def plot_roc_curves(preds_dict, model_name, result_dir, nested_cv_auc=None, nest
             ci_low = nested_cv_ci_lower if nested_cv_ci_lower is not None else np.nan
             ci_high = nested_cv_ci_upper if nested_cv_ci_upper is not None else np.nan
             if not np.isnan(ci_low) and not np.isnan(ci_high):
-                label = (f"{cohort} (Nested-CV AUC={auc_mean:.3f}, "
-                         f"95% CI {ci_low:.3f}-{ci_high:.3f}; mean±1.96SE over repeats)")
+                label = f"{cohort} (AUC={auc_mean:.3f}, 95% CI {ci_low:.3f}-{ci_high:.3f})"
             else:
-                label = f"{cohort} (Nested-CV AUC={auc_mean:.3f})"
+                label = f"{cohort} (AUC={auc_mean:.3f})"
         else:
             y_true_plot, y_prob_plot = y_true, y_prob
             auc_mean, auc_lo, auc_hi = bootstrap_auc_ci(y_true_plot, y_prob_plot)
@@ -567,10 +581,8 @@ def plot_roc_curves(preds_dict, model_name, result_dir, nested_cv_auc=None, nest
     ax.set_ylim([-0.02, 1.02])
     ax.set_xlabel("1 - Specificity")
     ax.set_ylabel("Sensitivity")
-    ax.set_title(f"ROC Curves — {model_name}\n"
-                 f"(Derivation curve: repeat 1 OOF; AUC label: repeat-level mean)",
-                 fontsize=10)
-    ax.legend(loc="lower right", frameon=True)
+    ax.legend(loc="lower right", frameon=True, fontsize=9, framealpha=0.9,
+              handlelength=2.0, borderpad=0.6, labelspacing=0.4)
     ax.grid(True, alpha=0.3)
 
     save_figure(fig, f"roc_curves_{model_name}", result_dir)
@@ -618,11 +630,10 @@ def plot_derivation_optimism(clf, X_train_scaled, y_train, oof_y_prob, oof_y_tru
     # 曲线本身仍来自 repeat 1 代表性 OOF。
     reported_auc = nested_cv_auc if nested_cv_auc is not None else oof_auc
     if nested_cv_ci_lower is not None and nested_cv_ci_upper is not None:
-        oof_label = (f"Nested-CV AUC = {reported_auc:.3f}\n"
-                     f"(95% CI {nested_cv_ci_lower:.3f}-{nested_cv_ci_upper:.3f}; "
-                     f"mean±1.96SE over repeats)")
+        oof_label = (f"Nested-CV (AUC={reported_auc:.3f}, "
+                     f"95% CI {nested_cv_ci_lower:.3f}-{nested_cv_ci_upper:.3f})")
     else:
-        oof_label = f"Nested-CV AUC = {reported_auc:.3f}"
+        oof_label = f"Nested-CV (AUC={reported_auc:.3f})"
 
     optimism = apparent_auc - reported_auc
     optimism_pct = optimism * 100
@@ -634,10 +645,10 @@ def plot_derivation_optimism(clf, X_train_scaled, y_train, oof_y_prob, oof_y_tru
             label=oof_label)
     # Apparent ROC
     ax.plot(fpr_app, tpr_app, color="#D62728", lw=2.0, linestyle="--",
-            label=f"Apparent AUC = {apparent_auc:.3f}")
+            label=f"Apparent (AUC={apparent_auc:.3f})")
     # Random classifier
     ax.plot([0, 1], [0, 1], color="gray", lw=0.8, linestyle="--", alpha=0.5,
-            label="Random (AUC = 0.5)")
+            label="Random")
 
     # Optimism annotation box (top-left) — removed; reported in Table
 
@@ -645,10 +656,8 @@ def plot_derivation_optimism(clf, X_train_scaled, y_train, oof_y_prob, oof_y_tru
     ax.set_ylim([0.0, 1.0])
     ax.set_xlabel("1 - Specificity (False Positive Rate)", fontsize=11)
     ax.set_ylabel("Sensitivity (True Positive Rate)", fontsize=11)
-    ax.set_title(f"Apparent vs Nested-CV AUC — {model_name}\n"
-                 f"(Derivation Set; Nested-CV curve = repeat 1 OOF)",
-                 fontsize=12, fontweight="bold")
-    ax.legend(loc="lower right", fontsize=10, framealpha=0.95)
+    ax.legend(loc="lower right", fontsize=9, framealpha=0.9,
+              handlelength=2.0, borderpad=0.6, labelspacing=0.4)
     ax.grid(True, alpha=0.25, linestyle="--")
 
     fig.tight_layout()
@@ -700,10 +709,8 @@ def plot_pr_curves(preds_dict, metrics_dict, model_name, result_dir, preds_dict_
     ax.set_ylim([-0.02, 1.02])
     ax.set_xlabel("Recall (Sensitivity)")
     ax.set_ylabel("Precision")
-    ax.set_title(f"Precision-Recall Curves — {model_name}\n"
-                 f"Derivation PR drawn on apparent (in-sample) probabilities; "
-                 f"see final_model_summary.csv for nested-CV AUPRC.", fontsize=10)
-    ax.legend(loc="lower left", frameon=True)
+    ax.legend(loc="lower left", frameon=True, fontsize=9, framealpha=0.9,
+              handlelength=2.0, borderpad=0.6, labelspacing=0.4)
     ax.grid(True, alpha=0.3)
 
     save_figure(fig, f"pr_curves_{model_name}", result_dir)
@@ -750,8 +757,7 @@ def plot_calibration_curves(preds_dict, preds_dict_raw, model_name, hl_results, 
         # 外部队列曲线用 calibrated 概率（Brier 同口径），而 HL 检验固定基于 raw 概率，
         # 图例必须标注 "(raw)"，避免读者误以为两者同一口径。
         hl_tag = "HL p" if cohort == "Derivation" else "HL p(raw)"
-        label = (f"{cohort_tag} (Brier={brier_val:.3f}, {hl_tag}={hl_p:.3f})"
-                 if not np.isnan(hl_p) else f"{cohort_tag} (Brier={brier_val:.3f})")
+        label = f"{cohort_tag} (Brier={brier_val:.3f})"
 
         # Recalibrated: solid line with filled markers
         ax.plot(prob_pred, prob_true, "o-", color=colors[cohort], markersize=6,
@@ -773,7 +779,7 @@ def plot_calibration_curves(preds_dict, preds_dict_raw, model_name, hl_results, 
                 y_true_raw, y_prob_raw, n_bins=n_bins, strategy="quantile"
             )
             brier_raw = brier_score_loss(y_true_raw, y_prob_raw)
-            label_raw = f"{cohort} Raw (Brier={brier_raw:.3f})"
+            label_raw = f"{cohort} raw (Brier={brier_raw:.3f})"
             ax.plot(prob_pred_raw, prob_true_raw, "s--", color=colors[cohort],
                     markersize=5, lw=1.0, markerfacecolor="white",
                     markeredgewidth=1.0, alpha=0.7, label=label_raw)
@@ -783,8 +789,8 @@ def plot_calibration_curves(preds_dict, preds_dict_raw, model_name, hl_results, 
     ax.set_ylim([-0.02, 1.02])
     ax.set_xlabel("Predicted Probability", fontsize=12, fontweight="bold")
     ax.set_ylabel("Observed Proportion", fontsize=12, fontweight="bold")
-    ax.set_title(f"Calibration Curves — {model_name}")
-    ax.legend(loc="upper left", frameon=True, fontsize=8)
+    ax.legend(loc="upper left", frameon=True, fontsize=8, framealpha=0.9,
+              handlelength=1.8, borderpad=0.5, labelspacing=0.35)
     ax.grid(True, alpha=0.3)
 
     save_figure(fig, f"calibration_curves_{model_name}", result_dir)
@@ -818,10 +824,10 @@ def plot_calibration_improvement(cohort, y_true, y_prob_raw, y_prob_cal,
     ax.plot([0, 1], [0, 1], "k--", lw=0.8, alpha=0.55, label="Ideal")
     ax.plot(pp_raw, pt_raw, "s--", color=COL_RAW_LOCAL, markersize=6, lw=1.3,
             markerfacecolor="white", markeredgewidth=1.1,
-            label=f"Raw (Brier={m_raw['Brier']:.3f}, HL p={hl_p_raw:.3f})")
+            label=f"Raw (Brier={m_raw['Brier']:.3f})")
     ax.plot(pp_cal, pt_cal, "o-", color=COL_CAL_LOCAL, markersize=6, lw=1.6,
             markerfacecolor=COL_CAL_LOCAL, markeredgewidth=1.0,
-            label=f"Recalibrated (Brier={m_cal['Brier']:.3f}, HL p={hl_p_cal:.3f})")
+            label=f"Recalibrated (Brier={m_cal['Brier']:.3f})")
     txt = (f"Calibration slope: {m_raw['Calib_Slope']:.2f} \u2192 {m_cal['Calib_Slope']:.2f}\n"
            f"Calibration intercept: {m_raw['Calib_Intercept']:.2f} \u2192 {m_cal['Calib_Intercept']:.2f}\n"
            f"Brier score: {m_raw['Brier']:.3f} \u2192 {m_cal['Brier']:.3f}")
@@ -832,8 +838,9 @@ def plot_calibration_improvement(cohort, y_true, y_prob_raw, y_prob_cal,
     ax.set_ylim(-0.02, 1.02)
     ax.set_xlabel("Predicted Probability", fontweight="bold")
     ax.set_ylabel("Observed Proportion", fontweight="bold")
-    ax.set_title(f"(A) Calibration Curve — {cohort}")
-    ax.legend(loc="lower right", fontsize=8.5, frameon=True)
+    ax.set_title("(A)", loc="left")
+    ax.legend(loc="lower right", fontsize=8, frameon=True, framealpha=0.9,
+              handlelength=1.8, borderpad=0.5, labelspacing=0.35)
     ax.grid(alpha=0.3)
 
     # --- (B) 预测概率分布迁移 ---
@@ -852,12 +859,12 @@ def plot_calibration_improvement(cohort, y_true, y_prob_raw, y_prob_cal,
     ax.set_xlim(0, 1)
     ax.set_xlabel("Predicted Probability", fontweight="bold")
     ax.set_ylabel("Density", fontweight="bold")
-    ax.set_title(f"(B) Predicted Probability Shift — {cohort}")
-    ax.legend(loc="upper center", fontsize=8.5, frameon=True, framealpha=0.95)
+    ax.set_title("(B)", loc="left")
+    ax.legend(loc="upper right", fontsize=8, frameon=True, framealpha=0.9,
+              handlelength=1.8, borderpad=0.5, labelspacing=0.35)
     ax.grid(alpha=0.3, axis="y")
 
-    fig.suptitle(f"Calibration Improvement after Temporal Recalibration — "
-                 f"{cohort} Cohort ({model_name})", fontsize=FONT_TITLE + 1)
+    # 期刊要求：图内不保留总标题，标题与口径说明放入图注
     fig.tight_layout()
     save_figure(fig, f"Geographical_Calibration_Improvement_{model_name}", result_dir)
     print(f"  Geographical calibration improvement figure saved.")
@@ -867,16 +874,23 @@ def plot_calibration_improvement(cohort, y_true, y_prob_raw, y_prob_cal,
 # Plot 4: SHAP Summary
 # =============================================================================
 def plot_shap(clf, X_train, feature_names, model_name, result_dir):
-    """SHAP bee-swarm or bar plot."""
+    """SHAP 汇总图（bar + beeswarm）+ Top 6 依赖图。"""
     try:
         # Use full dataset for formal run
         X_sample = X_train
 
         if hasattr(clf, "predict_proba"):
             if model_name == "L2_LR":
-                # LinearExplainer: exact SHAP values for linear models
-                explainer = shap.LinearExplainer(clf, X_train, feature_perturbation="interventional")
-                shap_values = explainer.shap_values(X_sample)
+                # 采用 KernelSHAP（与旧版 MLP 图一致的近似算法）：
+                # LinearExplainer 对线性模型给出的 SHAP 在每个二分类取值内恒定，
+                # 依赖图的小提琴会退化为水平线；KernelSHAP 的近似值存在样本级差异，
+                # 可呈现分布形状。背景固定 + 固定随机种子保证结果可复现。
+                background = shap.kmeans(X_train, min(50, X_train.shape[0]))
+                explainer = shap.KernelExplainer(
+                    lambda x: clf.predict_proba(x)[:, 1], background
+                )
+                np.random.seed(RANDOM_STATE)
+                shap_values = explainer.shap_values(X_sample, nsamples=100)
             elif model_name in ("RF", "LightGBM", "CatBoost", "DT", "XGBoost"):
                 # TreeExplainer for tree-based models
                 explainer = shap.TreeExplainer(clf)
@@ -916,22 +930,21 @@ def plot_shap(clf, X_train, feature_names, model_name, result_dir):
             pickle.dump(shap_cache, f)
         print(f"  SHAP importance cached ({len(ordered_features)} features, ascending order).")
 
+        # 展示名：去掉 one-hot 的 _1 后缀（仅影响图/表文字）
+        pretty_names = [display_feature_name(n) for n in feature_names]
+
         # Bar plot (supplementary)
-        shap.summary_plot(shap_values, X_sample, feature_names=feature_names,
+        shap.summary_plot(shap_values, X_sample, feature_names=pretty_names,
                           plot_type="bar", show=False)
         fig_bar = plt.gcf()
         fig_bar.set_size_inches(8, 6)
-        if fig_bar.axes:
-            fig_bar.axes[0].set_title(f"SHAP Feature Importance (Bar) — {model_name}")
         save_figure(fig_bar, f"shap_summary_bar_{model_name}", result_dir)
 
         # Beeswarm plot (main)
-        shap.summary_plot(shap_values, X_sample, feature_names=feature_names,
+        shap.summary_plot(shap_values, X_sample, feature_names=pretty_names,
                           plot_type="dot", show=False)
         fig_dot = plt.gcf()
         fig_dot.set_size_inches(10, 7)
-        if fig_dot.axes:
-            fig_dot.axes[0].set_title(f"SHAP Feature Importance (Beeswarm) — {model_name}")
         save_figure(fig_dot, f"shap_summary_beeswarm_{model_name}", result_dir)
         print(f"  SHAP summary saved (bar + beeswarm).")
 
@@ -941,7 +954,7 @@ def plot_shap(clf, X_train, feature_names, model_name, result_dir):
             top6_idx = np.argsort(mean_abs)[-6:][::-1]
 
             for rank, feat_idx in enumerate(top6_idx):
-                feature_name = feature_names[feat_idx]
+                feature_name = display_feature_name(feature_names[feat_idx])
                 feature_val = X_sample[:, feat_idx]
                 shap_val = shap_values[:, feat_idx]
 
@@ -953,47 +966,45 @@ def plot_shap(clf, X_train, feature_names, model_name, result_dir):
                 fig, ax = plt.subplots(figsize=(7, 5))
 
                 if is_binary:
-                    # ===== Binary feature: violin plot =====
+                    # ===== 二分类特征：小提琴图（与旧版脚本输出一致） =====
                     clean_label = feature_name.replace('_', ' ').title()
-                    # Build a DataFrame for seaborn
+                    # 用数值 0/1 类别 + dict palette，按类别值而非位置赋色，
+                    # 避免某一类别缺失时 "0=蓝 / 1=红" 的约定被破坏。
                     df_violin = pd.DataFrame({
                         "SHAP": shap_val,
-                        "Category": np.where(feature_val == 0,
-                                             f"{clean_label} = 0",
-                                             f"{clean_label} = 1")
+                        "Category": (feature_val > 0.5).astype(int).astype(str),
                     })
                     sns.violinplot(
                         data=df_violin, x="Category", y="SHAP",
-                        palette={"0": "#1f77b4", "1": "#d62728"}.values(),
+                        order=["0", "1"], palette={"0": "#1f77b4", "1": "#d62728"},
                         inner="quartile", cut=0, ax=ax
                     )
-                    # Add colorbar for symmetry with continuous features
+                    ax.set_xticks([0, 1])
+                    ax.set_xticklabels([f"{clean_label} = 0", f"{clean_label} = 1"])
+                    # 与连续特征保持一致的色条（旧版脚本同样保留）
                     vmin_bin = np.nanpercentile(X_sample.ravel(), 2.5)
                     vmax_bin = np.nanpercentile(X_sample.ravel(), 97.5)
-                    sm_bin = plt.cm.ScalarMappable(cmap="coolwarm",
-                                                   norm=plt.Normalize(vmin_bin, vmax_bin))
+                    sm_bin = plt.cm.ScalarMappable(
+                        cmap="coolwarm", norm=plt.Normalize(vmin_bin, vmax_bin)
+                    )
                     sm_bin.set_array([])
-                    cbar_bin = plt.colorbar(sm_bin, ax=ax)
-                    ax.set_ylabel("SHAP value", fontsize=12)
+                    plt.colorbar(sm_bin, ax=ax)
                     ax.set_xlabel("")
 
                 else:
-                    # ===== Continuous feature handling (standard scatter) =====
+                    # ===== 连续特征：散点 + 同色系色条（与最初脚本一致） =====
                     scatter = ax.scatter(
                         feature_val, shap_val,
                         c=feature_val, cmap='coolwarm',
                         alpha=0.7, s=20, edgecolors='none'
                     )
                     ax.set_xlabel(feature_name, fontsize=12)
-                    cbar = plt.colorbar(scatter, ax=ax)
+                    plt.colorbar(scatter, ax=ax)
 
                 # ----- Common styling (independent of feature type) -----
                 ax.axhline(y=0, color='gray', linestyle='--', linewidth=0.8, alpha=0.6)
                 ax.set_ylabel("SHAP value", fontsize=12)
-                ax.set_title(
-                    f"SHAP Dependence — {feature_name} (Rank #{rank+1}) — {model_name}",
-                    fontsize=13, fontweight='bold'
-                )
+                # 期刊要求：图内不保留标题；特征名由 x 轴标签给出
                 ax.grid(True, alpha=0.2, linestyle='--')
                 ax.set_axisbelow(True)
 
@@ -1056,7 +1067,7 @@ def plot_feature_importance(clf, feature_names, model_name, X_train, y_train, re
     odds_ratios = odds_ratios[sort_idx]
     or_lo = or_lo[sort_idx]
     or_hi = or_hi[sort_idx]
-    feat_sorted = np.array(feature_names)[sort_idx]
+    feat_sorted = np.array([display_feature_name(n) for n in feature_names])[sort_idx]
 
     fig, ax = plt.subplots(figsize=(8, 6))
     y_pos = range(len(feat_sorted))
@@ -1067,7 +1078,7 @@ def plot_feature_importance(clf, feature_names, model_name, X_train, y_train, re
     ax.set_yticklabels(feat_sorted)
     ax.set_xlabel("Odds Ratio (95% CI)\nOR per 1 IQR increase (features are RobustScaler-transformed)",
                   fontsize=10)
-    ax.set_title(f"Odds Ratios — {model_name}")
+    # 期刊要求：图内不保留标题
     ax.grid(True, alpha=0.3)
     fig.tight_layout()
     save_figure(fig, f"odds_ratios_forest_{model_name}", result_dir)
@@ -1120,9 +1131,7 @@ def plot_radar_chart(metrics_dict, model_name, result_dir, title_prefix="AB_Scor
     ax.set_xticks(angles[:-1])
     ax.set_xticklabels(metrics_list, fontsize=FONT_LABEL - 1)
     ax.set_ylim(0, 1.05)
-    ax.set_title(f"Optimal Model (Selected by {title_prefix}) — {model_name}",
-                 fontsize=FONT_TITLE, pad=25, fontweight="bold")
-    ax.legend(loc="upper right", bbox_to_anchor=(1.35, 1.1), fontsize=FONT_LEGEND)
+    ax.legend(loc="upper right", bbox_to_anchor=(1.30, 1.02), fontsize=FONT_LEGEND)
     ax.grid(True, alpha=0.3)
 
     save_figure(fig, f"Radar_{title_prefix}_Optimal_Model", result_dir)
@@ -1168,9 +1177,12 @@ def plot_combined_shap(model, X_train_scaled, X_plot, y_plot, feature_names,
                               plot_type="dot", show=False, max_display=len(feature_names))
             ax_tmp = fig_tmp.axes[0] if fig_tmp.axes else None
             if ax_tmp is not None:
+                n_samples = shap_values.shape[0]
                 for coll in ax_tmp.collections:
                     offsets = coll.get_offsets()
-                    if len(offsets) == 0:
+                    # 只接受每个特征一条、点数等于样本量的散点集合，
+                    # 避免把图例/色条等少量点的集合误当成 beeswarm 数据
+                    if len(offsets) != n_samples:
                         continue
                     fc = coll.get_facecolors()
                     sizes = coll.get_sizes()
@@ -1207,12 +1219,12 @@ def plot_combined_shap(model, X_train_scaled, X_plot, y_plot, feature_names,
         ax_top.set_xlabel("Feature Importance (Mean |SHAP|)", fontsize=10)
         ax_top.set_yticklabels([])
 
-        # Global percentile range for color consistency
+        # 全局 2.5–97.5 百分位配色（与最初脚本一致；输入为标准化矩阵）
         vmin = np.nanpercentile(X_plot_arr.ravel(), 2.5)
         vmax = np.nanpercentile(X_plot_arr.ravel(), 97.5)
 
         # Beeswarm scatter on main axis
-        if beeswarm_collections:
+        if len(beeswarm_collections) == n_feat:
             for i, (offsets, fc, sizes) in enumerate(beeswarm_collections):
                 feat_name = imp_df["feature"].iloc[i]
                 feat_idx = feature_names.index(feat_name)
@@ -1225,27 +1237,32 @@ def plot_combined_shap(model, X_train_scaled, X_plot, y_plot, feature_names,
                                 s=20, alpha=1.0, edgecolors="none",
                                 vmin=vmin, vmax=vmax, zorder=3)
         else:
-            # Fallback: simple scatter with global coolwarm
-            print("  WARNING: No beeswarm data extracted, using fallback scatter")
-            ax_left.scatter(shap_values.ravel(),
-                            np.tile(np.arange(len(feature_names)), shap_values.shape[0]),
-                            c=X_plot_arr.ravel(), cmap="coolwarm", s=20, alpha=1.0,
-                            edgecolors="none", vmin=vmin, vmax=vmax, zorder=3)
+            # Fallback: 自行按特征逐行绘制抖动散点（不依赖 shap 内部集合提取）
+            print("  WARNING: No valid beeswarm collections, using fallback scatter")
+            rng = np.random.RandomState(RANDOM_STATE)
+            for i, feat_name in enumerate(imp_df["feature"]):
+                feat_idx = feature_names.index(feat_name)
+                feat_vals = X_plot_arr[:, feat_idx]
+                feat_shap = shap_values[:, feat_idx]
+                ax_left.scatter(feat_shap, np.full(len(feat_shap), i)
+                                + rng.normal(0, 0.06, len(feat_shap)),
+                                c=feat_vals, cmap="coolwarm", s=20, alpha=1.0,
+                                edgecolors="none", vmin=vmin, vmax=vmax, zorder=3)
 
         ax_left.axvline(x=0, color="black", linestyle="--", lw=0.8, zorder=2)
         ax_left.set_yticks(np.arange(n_feat))
-        ax_left.set_yticklabels(imp_df["feature"].values, fontsize=10, fontweight="bold")
+        ax_left.set_yticklabels([display_feature_name(n) for n in imp_df["feature"].values],
+                                fontsize=10, fontweight="bold")
         ax_left.set_xlabel("SHAP value", fontsize=10)
         ax_left.set_ylim(-0.5, n_feat - 0.5)
         ax_left.grid(axis="x", alpha=0.2, linestyle="--")
-        ax_left.set_title("(a) Feature Importance + Beeswarm", fontsize=12,
-                          fontweight="bold", loc="left")
+        ax_left.set_title("(a)", fontsize=12, fontweight="bold", loc="left")
 
         # Colorbar for left panel
         sm = plt.cm.ScalarMappable(cmap="coolwarm", norm=plt.Normalize(vmin, vmax))
         sm.set_array([])
         cbar_left = fig.colorbar(sm, ax=ax_left, shrink=0.7, pad=0.02)
-        cbar_left.set_label("Feature value", fontsize=9)
+        cbar_left.set_label("Feature value (low → high)", fontsize=9)
         cbar_left.ax.tick_params(labelsize=8)
 
         # ===== Right panel: 2x3 grid of dependence plots (re-drawn) =====
@@ -1271,20 +1288,21 @@ def plot_combined_shap(model, X_train_scaled, X_plot, y_plot, feature_names,
             n_unique = len(np.unique(feat_vals))
 
             if n_unique <= 2:
-                # Binary feature: violin plot
-                clean_label = feat_name.replace('_', ' ').title()
-                cat0 = "No"
-                cat1 = "Yes"
+                # 二分类特征：小提琴图（No/Yes 两类，与旧版脚本输出一致）
+                # 用数值 0/1 类别 + dict palette，按类别值赋色（与 individual 图一致）
                 plot_df_violin = pd.DataFrame({
                     "SHAP": feat_shap,
-                    "Category": np.where(feat_vals == 0, cat0, cat1)
+                    "Category": (feat_vals > 0.5).astype(int).astype(str),
                 })
-                palette_violin = {cat0: "#1f77b4", cat1: "#d62728"}
-                sns.violinplot(data=plot_df_violin, x="Category", y="SHAP",
-                               order=[cat0, cat1],
-                               palette=palette_violin, inner="quartile", density_norm="width",
-                               ax=ax, linewidth=1.0)
-                # Colorbar for symmetry
+                sns.violinplot(
+                    data=plot_df_violin, x="Category", y="SHAP",
+                    order=["0", "1"], palette={"0": "#1f77b4", "1": "#d62728"},
+                    inner="quartile", density_norm="width",
+                    ax=ax, linewidth=1.0
+                )
+                ax.set_xticks([0, 1])
+                ax.set_xticklabels(["No", "Yes"])
+                # 与连续特征保持一致的色条（旧版脚本同样保留）
                 sm_sub = plt.cm.ScalarMappable(cmap="coolwarm",
                                                norm=plt.Normalize(vmin, vmax))
                 sm_sub.set_array([])
@@ -1311,13 +1329,12 @@ def plot_combined_shap(model, X_train_scaled, X_plot, y_plot, feature_names,
 
             # Common styling
             ax.axhline(y=0, color="gray", linestyle="--", lw=0.6, alpha=0.4)
-            ax.set_title(feat_name, fontsize=8, fontweight="bold")
+            ax.set_title(display_feature_name(feat_name), fontsize=8, fontweight="bold")
             ax.spines["top"].set_visible(False)
             ax.spines["right"].set_visible(False)
             ax.grid(True, alpha=0.15, linestyle="--")
 
-        fig.text(0.525, 0.97, "(b) SHAP Dependence (Top 6)", fontsize=12,
-                 fontweight="bold", ha="center")
+        fig.text(0.525, 0.97, "(b)", fontsize=12, fontweight="bold", ha="center")
 
         save_figure(fig, f"combined_shap_{model_name}", result_dir)
         print(f"  Combined SHAP saved.")
@@ -1367,10 +1384,7 @@ def plot_confusion_matrices(preds_dict, model_name, cutoff, result_dir, nested_c
         axes[i].set_xlabel("Predicted")
         axes[i].set_ylabel("Actual")
 
-    fig.suptitle(f"Confusion Matrices — {model_name}\n"
-                 f"Derivation: raw cutoff={cutoff_raw:.3f}; "
-                 f"Temporal/Geographical: recalibrated cutoff",
-                 fontsize=FONT_TITLE + 1)
+    # 期刊要求：图内不保留总标题；各面板保留队列名与截断值
     fig.tight_layout()
     save_figure(fig, f"confusion_matrices_{model_name}", result_dir)
     print(f"  Confusion matrices saved.")
@@ -1464,8 +1478,7 @@ def plot_auprc_gain_bar(metrics_dict, preds_dict, model_name, result_dir):
     ax.set_xticks(x)
     ax.set_xticklabels(available, fontsize=FONT_LABEL + 1, fontweight="bold")
     ax.set_ylabel("AUPRC (Average Precision)", fontsize=FONT_LABEL)
-    ax.set_title(f"AUPRC Gain Over Random Baseline\n{model_name}",
-                 fontsize=FONT_TITLE, fontweight="bold")
+    # 期刊要求：图内不保留标题
     ax.set_ylim(0, 1.05)
     ax.legend(loc="upper left", fontsize=FONT_LEGEND, framealpha=0.9)
     ax.grid(axis="y", alpha=0.3, linestyle="--")
@@ -1674,9 +1687,14 @@ def plot_individual_shap_force(clf, X_train, feature_names, model_name,
     X_sample = X_train
     if hasattr(clf, "predict_proba"):
         if model_name == "L2_LR":
-            explainer = shap.LinearExplainer(clf, X_train,
-                                             feature_perturbation="interventional")
-            shap_values = explainer.shap_values(X_sample)
+            # 与 summary/dependence 保持一致：KernelSHAP 解释预测概率
+            # （LinearExplainer 解释的是 log-odds，与本套图的概率尺度不一致）
+            background = shap.kmeans(X_train, min(50, X_train.shape[0]))
+            explainer = shap.KernelExplainer(
+                lambda x: clf.predict_proba(x)[:, 1], background
+            )
+            np.random.seed(RANDOM_STATE)
+            shap_values = explainer.shap_values(X_sample, nsamples=100)
         elif model_name in ("RF", "LightGBM", "CatBoost", "DT", "XGBoost"):
             explainer = shap.TreeExplainer(clf)
             shap_values = explainer.shap_values(X_sample)
@@ -1742,10 +1760,7 @@ def plot_individual_shap_force(clf, X_train, feature_names, model_name,
     n_display = min(10, len(feature_names))
 
     fig, axes = plt.subplots(1, 2, figsize=(18, 8))
-    fig.suptitle(f"Individual SHAP Waterfall Analysis — {model_name}\n"
-                 f"Derivation cohort (n={len(prob_der)}); 2 representative cases "
-                 f"(lowest / highest predicted probability)",
-                 fontsize=14, fontweight="bold", y=0.99)
+    # 期刊要求：图内不保留总标题；案例说明放入图注
 
     for idx, col in enumerate([0, 1]):
         ax = axes[col]
@@ -1761,7 +1776,7 @@ def plot_individual_shap_force(clf, X_train, feature_names, model_name,
         order = np.argsort(np.abs(sv))[::-1][:n_display]
         sv_top = sv[order]
         fv_top = fv[order]
-        fn_top = [feature_names[i] for i in order]
+        fn_top = [display_feature_name(feature_names[i]) for i in order]
         
         # Inverse transform to raw values if scaler params are available
         if scaler_params is not None:
@@ -1922,15 +1937,20 @@ def plot_individual_shap_force(clf, X_train, feature_names, model_name,
                 bbox=dict(boxstyle='round,pad=0.2', facecolor='white', alpha=0.8))
 
         # --- 预测概率标注（右下角） ---
+        _shap_scale = "probability" if model_name == "L2_LR" else "log-odds"
         ax.text(0.98, 0.02,
-                f"Predicted probability = {prob:.4f} ({prob * 100:.1f}%)",
+                f"Predicted probability = {prob:.4f} ({prob * 100:.1f}%)\n"
+                f"(f(x) above is on the {_shap_scale} scale)",
                 transform=ax.transAxes, fontsize=9, fontweight="bold",
                 verticalalignment='bottom', horizontalalignment='right',
                 bbox=dict(boxstyle='round,pad=0.4', facecolor='lightyellow',
                          alpha=0.9))
 
         # --- 样式 ---
-        ax.set_xlabel("SHAP value (log-odds; x-axis in RobustScaler units)", fontsize=9)
+        # L2_LR 用 KernelSHAP 解释预测概率，横轴为概率尺度；其余模型保留原标注
+        xlabel_txt = ("SHAP value (probability)" if model_name == "L2_LR"
+                      else "SHAP value (log-odds; x-axis in RobustScaler units)")
+        ax.set_xlabel(xlabel_txt, fontsize=9)
         ax.set_title(f"{all_categories[idx]} predicted probability",
                      fontsize=10, fontweight="bold")
         ax.grid(axis='x', alpha=0.3, linestyle='--')
@@ -1944,7 +1964,7 @@ def plot_individual_shap_force(clf, X_train, feature_names, model_name,
         ax.set_xlim(np.min(all_points) - x_pad, np.max(all_points) + x_pad)
         ax.set_ylim(-1.2, n_feat + 0.3)
 
-    plt.tight_layout(rect=[0, 0, 1, 0.97])
+    plt.tight_layout(rect=[0, 0, 1, 1.0])
     save_figure(fig, f"individual_shap_waterfall_{model_name}", result_dir)
     plt.close(fig)
     print(f"  Individual SHAP waterfall saved.")
@@ -2043,7 +2063,7 @@ else:
 print("\n=== Loading Data ===")
 train_df = pd.read_csv(os.path.join(DATA_DIR, "Derivation cohort.csv"))
 feature_cols = [c for c in train_df.columns if c not in ("ID", "label")]
-print(f"  Features ({len(feature_cols)}): {feature_cols}")
+print(f"  Features ({len(feature_cols)}): {[display_feature_name(c) for c in feature_cols]}")
 
 # Check which external validation cohorts exist
 has_temporal = os.path.exists(os.path.join(DATA_DIR, "Temporal external validation cohort.csv"))
@@ -2219,7 +2239,7 @@ for cohort, (y_true, y_prob) in preds_dict.items():
         metrics_dict[cohort] = dict(nested_cv_metrics)  # copy
         # Override Brier, Calib_Intercept/Slope, and clinical metrics with RAW apparent values
         for k in ("Brier", "Accuracy", "Sensitivity", "Specificity", "F1", "PPV", "NPV",
-                  "Cutoff", "Calib_Intercept", "Calib_Slope",
+                  "Cutoff", "Calib_Intercept", "Calib_Intercept_SlopeFree", "Calib_Slope",
                   "Calib_Slope_CI_Lower", "Calib_Slope_CI_Upper"):
             if k in m_apparent:
                 metrics_dict[cohort][k] = m_apparent[k]
@@ -2360,7 +2380,10 @@ for cohort in preds_dict:
                "AUC_Estimation": "Bootstrap mean (calibrated probs)"}
     row_cal.update(m)
     row_cal["Apparent_AUC"] = m["AUC"]
-    row_cal["Cutoff_Source"] = "mapped via Platt (or Derivation calibrator)"
+    if cohort == "Geographical" and geo_calibrator is not None:
+        row_cal["Cutoff_Source"] = "mapped via Temporal-fitted Platt calibrator"
+    else:
+        row_cal["Cutoff_Source"] = "mapped via Derivation-fitted Platt calibrator"
     summary_rows.append(row_cal)
 
     if cohort in metrics_dict_raw:
@@ -2376,6 +2399,14 @@ summary_df = pd.DataFrame(summary_rows)
 # 列名统一为 Applied_Cutoff：本表记录的是「实际施加于该队列的阈值」，
 # 与 04 的 Optimal_Cutoff（Derivation 重复级中位数）区分，避免读者误读。
 summary_df = summary_df.rename(columns={"Optimal_Cutoff": "Applied_Cutoff"})
+# AUC_Note：Platt 校准是单调变换，Recalibrated 行的 AUC/AUPRC 与 Raw 行按定义相同；
+# 校准只改变 Brier / slope / intercept / HL，不改变判别力。
+summary_df["AUC_Note"] = np.where(
+    summary_df["Calibration_Status"].astype(str).str.contains("Recalibrated"),
+    "Platt is monotone: AUC/AUPRC unchanged by recalibration; "
+    "only calibration metrics (Brier, slope, intercept, HL) improve.",
+    "Raw (uncalibrated) probabilities."
+)
 summary_csv = os.path.join(RESULT_DIR, "final_model_summary.csv")
 summary_df.to_csv(summary_csv, index=False, float_format='%.6f')
 print(f"\n  Final summary saved: {summary_csv}")
@@ -2584,7 +2615,7 @@ except Exception as e:
 
 # 3. DCA Curves (Removed per user request — DCA is generated by 06_Clinical_Plots_R.R)
 
-# 4. Simple SHAP (bar + beeswarm + top 3 dependence)
+# 4. Simple SHAP (bar + beeswarm + top 6 dependence)
 print("\n[6/12] Simple SHAP Summary")
 try:
     plot_shap(clf, X_train_scaled, feature_cols, model_name, RESULT_DIR)
@@ -2671,6 +2702,9 @@ if model_formula:
 report_lines.append("")
 report_lines.append("Note: Derivation row in final_model_summary.csv is mixed-口径: AUC+CI = repeat-mean ± 1.96×repeat-SE (04); Sensitivity/Specificity/Accuracy/F1/PPV/NPV/Applied_Cutoff = repeat-level mean (Applied_Cutoff = median of repeat-level cutoffs); Brier = raw apparent (see Brier_Source); AUPRC = repeat-1 OOF BCa (see AUPRC_Source). 各行实际施加的阈值来源见 Cutoff_Source 列.")
 report_lines.append("External validation sets report both Raw (uncalibrated) and Recalibrated metrics.")
+report_lines.append("Recalibration is a monotone (Platt/logit) transform: AUC, AUPRC and threshold-based metrics")
+report_lines.append("are unchanged by design; Recalibrated rows differ only in calibration metrics "
+                 "(Brier, slope, intercept, HL). See AUC_Note column in final_model_summary.csv.")
 report_lines.append("Calibration: Derivation and Temporal use the Platt scaler (Logistic, penalty=None) fit on Derivation;")
 report_lines.append("Geographical uses the calibrator fit on Temporal (same as 07 blinded validation), so its")
 report_lines.append("calibrated probabilities depend indirectly on Temporal outcomes (see methodological note in code).")
@@ -2691,7 +2725,8 @@ n_feat = len(feature_cols)
 epv = n_ev_der / n_feat if n_feat > 0 else np.nan
 report_lines.append(f"  Events per final selected predictor (derivation): {epv:.1f} "
                     f"(events={n_ev_der} / final selected predictors={n_feat})")
-report_lines.append(f"  Candidate features (final selection, n={n_feat}): {', '.join(feature_cols)}")
+report_lines.append(f"  Candidate features (final selection, n={n_feat}): "
+                    f"{', '.join(display_feature_name(c) for c in feature_cols)}")
 report_lines.append("  Missing data: handled in 01_data_preprocessing.py via NaN-aware scaling -> "
                     "imputation -> inverse scaling (ScaledImputer); feature_selection CSVs contain "
                     "no missing values.")
@@ -2784,13 +2819,13 @@ report_lines.append("-" * 50)
 report_lines.append("AUC CI 口径说明 (final_model_summary.csv)")
 report_lines.append("-" * 50)
 report_lines.append(
-    "  Derivation / Optimism-Corrected (Nested-CV) 行的 95% CI = 重复嵌套 CV 的"
-    "重复级经验标准误（均值 ± 1.96·SE，SE = SD(重复级 OOF AUC)/sqrt(N_REPEATS)），")
+    "  - Optimism-Corrected (Nested-CV) 行：95% CI = 重复级经验标准误"
+    "（均值 ± 1.96·SE，SE = SD(重复级 OOF AUC)/sqrt(N_REPEATS)），"
+    "反映外层数据划分敏感性，非严格抽样置信区间。")
 report_lines.append(
-    "  反映对外层数据划分的敏感性，属经验标准误而非严格抽样置信区间。")
-report_lines.append(
-    "  外部队列（Temporal / Geographical, Raw 或 Recalibrated）行的 95% CI = BCa"
-    " bootstrap（1000 次重抽 + jackknife），反映样本抽样不确定性。")
+    "  - Derivation apparent (Raw) 行与所有外部队列（Temporal / Geographical，"
+    "Raw 或 Recalibrated）行的 95% CI = BCa bootstrap（1000 次重抽 + jackknife），"
+    "反映样本抽样不确定性。")
 report_lines.append(
     "  两类区间含义不同，不可直接横向比较区间宽度；Applied_Cutoff（原 Optimal_Cutoff）"
     "为重复级中位数，各行实际施加的阈值来源见 Cutoff_Source 列。")
@@ -2798,13 +2833,13 @@ report_lines.append(
     "  Derivation / Optimism-Corrected 行的 AUPRC 及 95% CI = 对 04 导出的 repeat 1"
     "代表性 OOF 做 BCa bootstrap（非重复级均值），与 AUC 的重复级口径不同。")
 report_lines.append(
-    "  该 95% CI 为重复嵌套 CV 的重复级经验标准误（均值 ± 1.96×SE），反映外层数据划分的"
-    "敏感性，并非严格意义上的抽样置信区间；外部队列采用 BCa bootstrap（反映样本抽样"
-    "不确定性），两者含义不同，不可横向比较区间宽度。")
+    "  校准参数口径：Calib_Intercept = calibration-in-the-large（slope 固定为 1 的截距）；"
+    "Calib_Intercept_SlopeFree 与 Calib_Slope 来自同一个 slope 自由的 GLM "
+    "（logit(y) = a + b·logit(p)）。三列并非同一模型参数，不可混合解读。")
 
 report_lines.append("")
 report_lines.append("-" * 50)
-report_lines.append("基于 TRIPOD+AI 声明（Collins et al., BMJ 2024;384:e078378）的条目域整理；")
+report_lines.append("基于 TRIPOD+AI 声明（Collins GS, Moons KGM, Dhiman P, et al. TRIPOD+AI statement. BMJ. 2024;385:e078378）的条目域整理；")
 report_lines.append("正式投稿前请对照期刊要求逐条核对编号与顺序。")
 report_lines.append("TRIPOD+AI checklist coverage (script-level; 编号按条目域)")
 report_lines.append("-" * 50)
@@ -2864,7 +2899,8 @@ EXTERNAL_COHORT_KEYS = ["Temporal", "Geographical"]
 # 组织两套表格行（列顺序固定，仅保留存在的列）
 _TABLE2_COLS = ["Cohort", "Calibration_Status", "AUC", "AUC_CI_Lower", "AUC_CI_Upper",
                 "Brier", "Sensitivity", "Specificity", "Accuracy", "F1", "PPV", "NPV",
-                "Calib_Intercept", "Calib_Slope", "Calib_Slope_CI_Lower", "Calib_Slope_CI_Upper"]
+                "Calib_Intercept", "Calib_Intercept_SlopeFree",
+                "Calib_Slope", "Calib_Slope_CI_Lower", "Calib_Slope_CI_Upper"]
 
 def _subset_metrics(m, status, cohort):
     row = {"Cohort": cohort, "Calibration_Status": status}
@@ -3101,6 +3137,36 @@ else:
         adj_p_bonf = np.minimum(raw_p_vals * n_auc_subgroups, 1.0)
         subgroup_df.loc[auc_mask, "P_Value_Bonferroni"] = adj_p_bonf
         subgroup_df.loc[auc_mask, "Signif_Worse_Bonferroni"] = adj_p_bonf < 0.05
+
+    # ---- 标准 O/E（observed / expected）：分子为观察事件数，分母为模型预测风险之和 ----
+    # 注意：这不是「亚组事件率 / 队列总事件率」（relative event rate），
+    # 而是亚组层面的校准度指标（模型是否高估/低估该亚组绝对风险）。
+    oe_rows = []
+    for sname, mask in subgroup_defs:
+        y_sub = geo_eval.loc[mask, "y_true"].values
+        p_sub = geo_eval.loc[mask, "y_prob_calibrated"].values
+        n_sub = len(y_sub)
+        obs = float(np.sum(y_sub == 1))
+        exp_sum = float(np.sum(p_sub))
+        oe = obs / exp_sum if exp_sum > 0 else np.nan
+        # 患者级 bootstrap：对亚组内个体重抽样，重算 sum(y)/sum(p)
+        rng = np.random.RandomState(RANDOM_STATE)
+        bs_oe = np.empty(2000)
+        for b in range(2000):
+            idx = rng.choice(n_sub, size=n_sub, replace=True)
+            denom = float(np.sum(p_sub[idx]))
+            bs_oe[b] = np.sum(y_sub[idx] == 1) / denom if denom > 0 else np.nan
+        bs_oe = bs_oe[~np.isnan(bs_oe)]
+        if len(bs_oe) > 0:
+            oe_lo, oe_hi = np.percentile(bs_oe, [2.5, 97.5])
+        else:
+            oe_lo, oe_hi = np.nan, np.nan
+        oe_rows.append({
+            "O_Observed": obs, "E_Expected": exp_sum, "OE": oe,
+            "OE_CI_Lower": oe_lo, "OE_CI_Upper": oe_hi,
+        })
+    subgroup_df = pd.concat([subgroup_df.reset_index(drop=True),
+                             pd.DataFrame(oe_rows)], axis=1)
 
     # 布尔列以 "TRUE"/"FALSE" 大写写出：pandas 默认写 "True"/"False"，
     # 而 R 的 as.logical() 只认大写，06 端虽已 toupper 兜底，这里两端都保证一致

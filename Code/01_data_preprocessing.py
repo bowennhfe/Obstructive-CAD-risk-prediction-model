@@ -34,7 +34,8 @@ os.makedirs(RESULT_DIR, exist_ok=True)
 # 二次运行时若把它们当原始输入，会把已处理数据再加工一遍，故必须排除。
 EXCLUDE_DIRS = {"data_preprocessing", "vif_analysis", "feature_selection",
                 "Model Selection", "Model Development", "Subgroup Analysis",
-                "Blinded Validation", "Clinical_Plots_R", "Nested CV Work"}
+                "Blinded Validation", "Prospective Validation",
+                "Clinical_Plots_R", "Nested CV Work"}
 
 def _find_cohort_file(pattern, required=True):
     """Search for a cohort CSV file matching the pattern in BASE_DIR.

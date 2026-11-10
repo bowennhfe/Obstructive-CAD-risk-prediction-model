@@ -1,36 +1,62 @@
-# ========== Python 生成文件 ==========
-__pycache__/
-*.pyc
-*.pyo
-*.pkl
-*.joblib
-*.log
+# ============================================================
+# Patient-level data must never be committed.
+# The four cohort files are supplied by the corresponding author under a
+# data-use agreement and are placed in the repository root, beside Code/.
+# ============================================================
+*.csv
+*.xlsx
+*.xls
+*.sav
+*.dta
+*.parquet
+*.feather
 
-# ========== 输出数据/结果 ==========
+# Compressed copies of raw clinical exports
+*.zip
+*.7z
+*.rar
+
+# Pipeline output directories (written beside Code/, i.e. in the repo root)
 data_preprocessing/
 vif_analysis/
 feature_selection/
 Model Selection/
 Model Development/
 Subgroup Analysis/
-Clinical_Plots_R/
-Blinded Validation/
 Nested CV Work/
-
-# 根目录下的 CSV 数据文件（患者级数据，严禁公开）
-Derivation cohort.csv
-Temporal external validation cohort.csv
-Geographical external validation cohort.csv
-blinded cohort.csv
-
-# 图片汇总文件夹
+Blinded Validation/
+Clinical_Plots_R/
 图片汇总/
 
-# ========== R 临时文件 ==========
-.RData
-.Rhistory
+# Serialised objects
+*.pkl
+*.joblib
+*.pickle
+*.rds
+*.RData
+*.Rhistory
 *.Rout
 
-# ========== 系统文件 ==========
+# Software build artifacts and local records
+software/dist/
+software/build/
+software/_selftest.txt
+software/records/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Logs
+*.log
+
+# Editors and OS
+.vscode/
+.idea/
 .DS_Store
 Thumbs.db
+desktop.ini

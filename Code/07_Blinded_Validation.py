@@ -40,6 +40,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from scipy.stats import norm, chi2, mannwhitneyu, chi2_contingency
 import joblib
+import statsmodels.api as sm
 
 from sklearn.model_selection import train_test_split
 from sklearn.linear_model import LogisticRegression
@@ -167,6 +168,11 @@ def _r_make_names(s):
     return "".join(ch if (ch.isalnum() or ch == "_") else "." for ch in s)
 
 
+def display_feature_name(name):
+    """展示用特征名：去掉 one-hot 后缀 '_1'（如 gender_1 → gender），不影响内部列名。"""
+    return name[:-2] if str(name).endswith("_1") else str(name)
+
+
 def _logit(p, eps=1e-10):
     p = np.clip(np.asarray(p, dtype=np.float64), eps, 1 - eps)
     return np.log(p / (1 - p))
@@ -269,13 +275,20 @@ def compute_metrics(y_true, y_prob, cutoff):
 
     p = np.clip(y_prob, 1e-6, 1 - 1e-6)
     logit = np.log(p / (1 - p))
-    try:
-        cm = LogisticRegression(penalty=None, solver="lbfgs", max_iter=5000)
-    except (TypeError, ValueError):
-        cm = LogisticRegression(C=1e12, solver="lbfgs", max_iter=5000)
-    cm.fit(logit.reshape(-1, 1), y_true)
-    calib_int = cm.intercept_[0]
-    calib_slope = cm.coef_[0][0]
+    # 与 05_Model_Development.py 对齐：
+    #   Calib_Intercept = calibration-in-the-large（slope 固定为 1 的截距）；
+    #   Calib_Intercept_SlopeFree 与 Calib_Slope 来自同一个 slope 自由的 GLM
+    #   logit(y) = a + b·logit(p)。
+    calib_citl = sm.GLM(
+        y_true, np.ones((len(y_true), 1)),
+        family=sm.families.Binomial(), offset=logit
+    ).fit()
+    calib_intercept = calib_citl.params[0]
+    calib_free = sm.GLM(
+        y_true, sm.add_constant(logit), family=sm.families.Binomial()
+    ).fit()
+    calib_intercept_slopefree = calib_free.params[0]
+    calib_slope = calib_free.params[1]
 
     # Bootstrap 95% CI for Calibration Slope（与 05 同口径：1000 次、seed=123、百分位法）
     rng = np.random.RandomState(RANDOM_STATE)
@@ -302,7 +315,9 @@ def compute_metrics(y_true, y_prob, cutoff):
         "PPV": precision_score(y_true, y_pred, zero_division=0),
         "NPV": tn / (tn + fn) if (tn + fn) > 0 else 0.0,
         "F1": f1_score(y_true, y_pred, zero_division=0),
-        "Calib_Intercept": calib_int, "Calib_Slope": calib_slope,
+        "Calib_Intercept": calib_intercept,
+        "Calib_Intercept_SlopeFree": calib_intercept_slopefree,
+        "Calib_Slope": calib_slope,
         "Calib_Slope_CI_Lower": slope_ci_lo,
         "Calib_Slope_CI_Upper": slope_ci_hi,
         "Cutoff": cutoff,
@@ -514,8 +529,8 @@ def plot_calibration_reference(curves, title_tag):
     ax.set_ylim([-0.02, 1.02])
     ax.set_xlabel("Predicted Probability", fontsize=12, fontweight="bold")
     ax.set_ylabel("Observed Proportion", fontsize=12, fontweight="bold")
-    ax.set_title(f"Calibration Curves — {title_tag}")
-    ax.legend(loc="upper left", frameon=True, fontsize=8)
+    ax.legend(loc="upper left", frameon=True, fontsize=8, framealpha=0.9,
+              handlelength=1.8, borderpad=0.5, labelspacing=0.35)
     ax.grid(True, alpha=0.3)
     return fig
 
@@ -528,9 +543,9 @@ def plot_dca_reference(model_curves, prevalence, title_tag, primary_idx=0):
     nb_all = prevalence - (1 - prevalence) * (thresholds / (1 - thresholds))
     ax.plot(thresholds, np.zeros_like(thresholds), color="black", lw=1.3, ls=":", label="Treat None")
     ax.plot(thresholds, nb_all, color="gray", lw=1.5, ls="--",
-            label=f"Treat All (prevalence={prevalence:.3f})")
+            label=f"Treat All ({prevalence:.3f})")
     ax.plot(thresholds, np.full_like(thresholds, prevalence), color="darkred", lw=1.0, ls="-.",
-            alpha=0.6, label="Ideal (perfect)")
+            alpha=0.6, label="Ideal")
 
     primary_nb = None
     model_nbs = []
@@ -545,7 +560,7 @@ def plot_dca_reference(model_curves, prevalence, title_tag, primary_idx=0):
         gain = primary_nb - nb_all
         ax.fill_between(thresholds, nb_all, primary_nb, where=(gain > 0),
                         color=model_curves[primary_idx]["color"], alpha=0.12,
-                        label="Clinical value region")
+                        label="_nolegend_")
 
     ax.set_xlim([0.0, 0.80])
     # y 下限只按模型曲线自适应：Treat All 在高阈值必然陡降到 -1 以下，
@@ -554,8 +569,8 @@ def plot_dca_reference(model_curves, prevalence, title_tag, primary_idx=0):
     ax.set_ylim([y_lo, max(0.55, prevalence + 0.05)])
     ax.set_xlabel("Threshold Probability", fontsize=12, fontweight="bold")
     ax.set_ylabel("Net Benefit", fontsize=12, fontweight="bold")
-    ax.set_title(f"Decision Curve Analysis — {title_tag}")
-    ax.legend(loc="upper right", frameon=True, fontsize=8)
+    ax.legend(loc="upper right", frameon=True, fontsize=8, framealpha=0.9,
+              handlelength=1.8, borderpad=0.5, labelspacing=0.35)
     ax.grid(True, alpha=0.3)
     return fig
 
@@ -598,10 +613,17 @@ temp_df = pd.read_csv(os.path.join(DATA_DIR, "Temporal external validation cohor
 X_temp = temp_df[feature_cols].values.astype(np.float64)
 y_temp = temp_df["label"].values.astype(np.int32)
 print(f"Temporal (calibration set): {X_temp.shape}, Pos/Neg: {np.sum(y_temp==1)}/{np.sum(y_temp==0)}")
-print(f"Features ({len(feature_cols)}): {feature_cols}")
+print(f"Features ({len(feature_cols)}): {[display_feature_name(c) for c in feature_cols]}")
 
 # --- load & transform blinded ---
+if not os.path.exists(BLINDED_RAW):
+    raise FileNotFoundError(
+        f"找不到 blinded cohort.csv（预期路径: {BLINDED_RAW}）。"
+        f"请确认原始盲法队列 CSV 位于项目根目录，且文件名大小写完全一致。")
 blind_raw = pd.read_csv(BLINDED_RAW)
+_n_missing = int(blind_raw.isnull().sum().sum())
+if _n_missing > 0:
+    print(f"  NOTE: blinded cohort 含 {_n_missing} 个缺失值，将由 fitted imputer 插补")
 print(f"\nBlinded raw: {blind_raw.shape}")
 y_blind = blind_raw["label"].values.astype(np.int32)
 X_blind = transform_raw_cohort(blind_raw, pp, feature_cols).values.astype(np.float64)
@@ -660,7 +682,8 @@ print(f"  Blinded [{SET2_NAME}] : {_fmt(m_blind_cal)}")
 for tag, m in [(SET1_NAME, m_blind_raw), (SET2_NAME, m_blind_cal)]:
     print(f"    [{tag}] clinical: Acc={m['Accuracy']:.3f}, Sens={m['Sensitivity']:.3f}, "
           f"Spec={m['Specificity']:.3f}, PPV={m['PPV']:.3f}, NPV={m['NPV']:.3f}, F1={m['F1']:.3f}")
-    print(f"    [{tag}] calib   : Intercept={m['Calib_Intercept']:.3f}, "
+    print(f"    [{tag}] calib   : CITL={m['Calib_Intercept']:.3f}, "
+          f"Intercept(slope-free)={m['Calib_Intercept_SlopeFree']:.3f}, "
           f"Slope={m['Calib_Slope']:.3f} ({m['Calib_Slope_CI_Lower']:.3f}-{m['Calib_Slope_CI_Upper']:.3f})")
 
 # HL tests
@@ -669,11 +692,32 @@ hl_chi_cal, hl_dof_cal, hl_p_cal = hosmer_lemeshow_test(y_blind, blind_prob_cal,
 print(f"  Hosmer-Lemeshow (Blinded): [{SET1_NAME}] chi2={hl_chi_raw:.3f}, p={hl_p_raw:.4f} | "
       f"[{SET2_NAME}] chi2={hl_chi_cal:.3f}, p={hl_p_cal:.4f}")
 
-# AUC comparison Derivation vs Blinded (AUC invariant to monotone recalibration)
-diff, d_lo, d_hi = _bootstrap_auc_diff_ci(y_der, der_prob, y_blind, blind_prob_raw)
+# AUC comparison: 参考侧使用 nested-CV OOF（无偏），而不是 Derivation apparent
+# （in-sample 预测存在乐观偏倚，会把 Derivation−Blinded 差异系统性夸大）。
+oof_path = os.path.join(SELECTION_DIR, "oof_predictions_all_models.csv")
+ref_label = "Nested-CV OOF vs Blinded"
+oof_auc = np.nan
+if os.path.exists(oof_path):
+    _oof = pd.read_csv(oof_path)
+    _oof = _oof[_oof["model"] == model_name]
+    if len(_oof) > 0 and _oof["y_true"].nunique() > 1:
+        y_ref = _oof["y_true"].values.astype(int)
+        p_ref = _oof["y_pred_prob"].values.astype(float)
+        oof_auc = roc_auc_score(y_ref, p_ref)
+    else:
+        y_ref, p_ref = y_der, der_prob
+        oof_auc = m_der_der["AUC"]
+        ref_label = "Derivation apparent (fallback: OOF unavailable)"
+else:
+    y_ref, p_ref = y_der, der_prob
+    oof_auc = m_der_der["AUC"]
+    ref_label = "Derivation apparent (fallback: OOF file missing)"
+    print(f"  WARNING: {oof_path} 不存在，AUC 差异回退为 Derivation apparent（有乐观偏倚）")
+diff, d_lo, d_hi = _bootstrap_auc_diff_ci(y_ref, p_ref, y_blind, blind_prob_raw)
 z = diff / max((d_hi - d_lo) / (2 * 1.96), 1e-9)
 p_diff = 2 * (1 - norm.cdf(abs(z)))
-print(f"  AUC diff (Der-apparent − Blinded) = {diff:.3f} ({d_lo:.3f}-{d_hi:.3f}), p={p_diff:.3f}")
+print(f"  AUC diff ({ref_label}; {oof_auc:.3f} − {m_blind_raw['AUC']:.3f}) = "
+      f"{diff:.3f} ({d_lo:.3f}-{d_hi:.3f}), p={p_diff:.3f}")
 
 # 重训前 vs 重训后：同队列配对 Bootstrap 的 ΔAUC / ΔAUPRC（merge 模式）
 if TEMPORAL_MODE == "merge":
@@ -770,8 +814,10 @@ pd.DataFrame([
 ]).to_csv(os.path.join(RESULT_DIR, "blinded_hosmer_lemeshow.csv"), index=False, float_format="%.4f")
 
 # --- AUC comparison table ---
-pd.DataFrame([{"Comparison": "Derivation vs Blinded", "AUC_Diff": diff,
-               "CI_Lower": d_lo, "CI_Upper": d_hi, "P_value": p_diff}]).to_csv(
+pd.DataFrame([{"Comparison": ref_label, "Reference_AUC": oof_auc,
+               "Blinded_AUC": m_blind_raw["AUC"],
+               "AUC_Diff": diff, "CI_Lower": d_lo, "CI_Upper": d_hi,
+               "P_value": p_diff}]).to_csv(
     os.path.join(RESULT_DIR, "blinded_auc_comparison.csv"), index=False, float_format="%.4f")
 
 # --- 重训前 vs 重训后 判别力对比表（merge 模式）---
@@ -800,8 +846,8 @@ pd.DataFrame(pred_cols).to_csv(os.path.join(RESULT_DIR, "blinded_predictions.csv
                                index=False, float_format="%.6f")
 
 # --- 供 R 端 (07_Blinded_Validation.R) 使用的原始概率导出 ---
-t_cols = {"label": y_temp, "prob_blind_raw": temp_prob}
-d_cols = {"label": y_der, "prob_blind_raw": der_prob}
+t_cols = {"label": y_temp, "prob_raw": temp_prob}
+d_cols = {"label": y_der, "prob_raw": der_prob}
 if TEMPORAL_MODE == "merge":
     t_cols["prob_blind_retrained"] = temp_prob_m
     d_cols["prob_blind_retrained"] = der_prob_m
@@ -813,6 +859,8 @@ pd.DataFrame({
     "label": y_blind,
     "prob_blind_raw": blind_prob_raw,
 }).to_csv(os.path.join(RESULT_DIR, "blinded_predictions_raw.csv"), index=False, float_format="%.6f")
+# 注：blinded_predictions_raw.csv 是仅含 label + 原始概率的精简副本，供外部流程
+#     （如独立复算、第三方校验）使用；07 R 端只读 blinded_predictions.csv。
 
 # --- 模式标记（供 R 端读取：以何种策略生成上述概率）---
 with open(os.path.join(RESULT_DIR, "temporal_mode.txt"), "w", encoding="utf-8") as f:
@@ -834,12 +882,12 @@ fig, ax = plt.subplots(figsize=(6.5, 6))
 for _name, _p, _col, _m in fig_sets:
     _fpr, _tpr, _ = roc_curve(y_blind, _p)
     ax.plot(_fpr, _tpr, color=_col, lw=2.4,
-            label=f"{_name} AUC={_m['AUC']:.3f} ({_m['AUC_CI_Lower']:.3f}-{_m['AUC_CI_Upper']:.3f})")
+            label=f"{_name} (AUC {_m['AUC']:.3f}, {_m['AUC_CI_Lower']:.3f}-{_m['AUC_CI_Upper']:.3f})")
 ax.plot([0, 1], [0, 1], color="gray", lw=1, ls=":")
 ax.set_xlabel("1 − Specificity", fontweight="bold")
 ax.set_ylabel("Sensitivity", fontweight="bold")
-ax.set_title(f"ROC Curve — Blinded Validation ({model_name})")
-ax.legend(loc="lower right", fontsize=8)
+ax.legend(loc="lower right", fontsize=8, framealpha=0.9,
+          handlelength=1.8, borderpad=0.5, labelspacing=0.35)
 ax.grid(alpha=0.3)
 save_figure(fig, "blind_roc")
 print("  [1/6] ROC saved")
@@ -872,7 +920,7 @@ for i in range(2):
                 color="white" if cm[i, j] > cm.max() / 2 else "black", fontsize=16, fontweight="bold")
 ax.set_xticks([0, 1]); ax.set_xticklabels(["Pred Neg", "Pred Pos"])
 ax.set_yticks([0, 1]); ax.set_yticklabels(["True Neg", "True Pos"])
-ax.set_title(f"Confusion Matrix — Blinded ({SET2_TAG})\n(cutoff={final_cutoff_cal:.3f})")
+ax.set_xlabel(f"Predicted (cutoff = {final_cutoff_cal:.3f})")
 fig.colorbar(im, ax=ax, shrink=0.8)
 save_figure(fig, "blind_confusion_matrix")
 print("  [4/6] Confusion matrix saved")
@@ -882,13 +930,13 @@ fig, ax = plt.subplots(figsize=(6.5, 5.5))
 for _name, _p, _col, _m in fig_sets:
     _prec, _rec, _ = precision_recall_curve(y_blind, _p)
     ax.plot(_rec, _prec, color=_col, lw=2.4,
-            label=f"{_name} AUPRC={_m['AUPRC']:.3f} "
-                  f"({_m['AUPRC_CI_Lower']:.3f}-{_m['AUPRC_CI_Upper']:.3f})")
-ax.axhline(prev_blind, color="gray", ls="--", lw=1.2, label=f"Baseline (prevalence) = {prev_blind:.3f}")
+            label=f"{_name} (AUPRC {_m['AUPRC']:.3f}, "
+                  f"{_m['AUPRC_CI_Lower']:.3f}-{_m['AUPRC_CI_Upper']:.3f})")
+ax.axhline(prev_blind, color="gray", ls="--", lw=1.2, label=f"Baseline = {prev_blind:.3f}")
 ax.set_xlabel("Recall (Sensitivity)", fontweight="bold")
 ax.set_ylabel("Precision (PPV)", fontweight="bold")
-ax.set_title(f"Precision-Recall Curve — Blinded ({model_name})")
-ax.legend(loc="upper right", fontsize=8)
+ax.legend(loc="upper right", fontsize=8, framealpha=0.9,
+          handlelength=1.8, borderpad=0.5, labelspacing=0.35)
 ax.grid(alpha=0.3)
 save_figure(fig, "blind_pr_curve")
 print("  [5/6] PR curve saved")
@@ -900,8 +948,8 @@ ax.hist(blind_prob_cal[y_blind == 1], bins=20, alpha=0.6, color="#d62728", label
 ax.axvline(final_cutoff_cal, color="black", ls="--", lw=1.5, label=f"Cutoff = {final_cutoff_cal:.3f}")
 ax.set_xlabel("Predicted Probability", fontweight="bold")
 ax.set_ylabel("Density", fontweight="bold")
-ax.set_title(f"Predicted Probability Distribution — Blinded ({SET2_TAG})")
-ax.legend(loc="upper center", fontsize=9)
+ax.legend(loc="upper center", fontsize=9, framealpha=0.9,
+          handlelength=1.8, borderpad=0.5, labelspacing=0.35)
 ax.grid(alpha=0.3, axis="y")
 save_figure(fig, "blind_probability_distribution")
 print("  [6/6] Probability distribution saved")
@@ -928,7 +976,7 @@ else:
     lines.append(f"Cutoff: raw={final_cutoff:.4f} -> recalibrated={final_cutoff_cal:.4f}")
 lines.append(f"Cutoff source: 04_Model_Selection.py 重复嵌套 CV 的重复级 Optimal_Cutoff "
              f"中位数（N_REPEATS 次重复）")
-lines.append(f"Features ({len(feature_cols)}): {', '.join(feature_cols)}")
+lines.append(f"Features ({len(feature_cols)}): {', '.join(display_feature_name(c) for c in feature_cols)}")
 lines.append("")
 lines.append(f"[Cohorts] Derivation n={len(y_der)} (events={int(np.sum(y_der==1))}); "
              f"Temporal n={len(y_temp)} (events={int(np.sum(y_temp==1))}, "
@@ -944,13 +992,18 @@ lines.append(f"  {SET2_NAME}: AUC={m_blind_cal['AUC']:.3f} ({m_blind_cal['AUC_CI
 if TEMPORAL_MODE == "merge":
     lines.append(f"  Delta AUC   (after - before) = {auc_delta:+.4f} ({ad_lo:+.4f}, {ad_hi:+.4f})")
     lines.append(f"  Delta AUPRC (after - before) = {auprc_delta:+.4f} ({pd_lo:+.4f}, {pd_hi:+.4f})")
-lines.append(f"  Derivation apparent vs Blinded (before): diff={diff:.3f} ({d_lo:.3f}-{d_hi:.3f}), p={p_diff:.4f}")
+lines.append(f"  {ref_label} (reference AUC={oof_auc:.3f}): diff={diff:.3f} "
+             f"({d_lo:.3f}-{d_hi:.3f}), p={p_diff:.4f}")
 lines.append("")
 lines.append(f"[Blinded — {SET2_NAME}]")
-lines.append(f"  Brier={m_blind_cal['Brier']:.4f}; Calib Intercept={m_blind_cal['Calib_Intercept']:.3f}, "
+lines.append(f"  Brier={m_blind_cal['Brier']:.4f}; Calib Intercept (CITL)={m_blind_cal['Calib_Intercept']:.3f}, "
+             f"Intercept (slope-free)={m_blind_cal['Calib_Intercept_SlopeFree']:.3f}, "
              f"Slope={m_blind_cal['Calib_Slope']:.3f} "
              f"({m_blind_cal['Calib_Slope_CI_Lower']:.3f}-{m_blind_cal['Calib_Slope_CI_Upper']:.3f}); "
              f"HL chi2={hl_chi_cal:.3f}, p={hl_p_cal:.4f}")
+lines.append("  校准口径：Calib_Intercept = calibration-in-the-large（slope 固定为 1）；"
+             "Calib_Intercept_SlopeFree 与 Calib_Slope 来自同一 slope 自由 GLM，"
+             "与 05_Model_Development.py 完全一致。")
 lines.append(f"  Acc={m_blind_cal['Accuracy']:.3f}, Sens={m_blind_cal['Sensitivity']:.3f}, "
              f"Spec={m_blind_cal['Specificity']:.3f}, PPV={m_blind_cal['PPV']:.3f}, "
              f"NPV={m_blind_cal['NPV']:.3f}, F1={m_blind_cal['F1']:.3f}")
