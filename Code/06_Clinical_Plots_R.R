@@ -39,6 +39,18 @@ COL_GEO    <- "#2ca02c"
 COL_RED    <- "#d62728"
 COL_GRAY   <- "gray50"
 
+# --- P0-3 队列显示名（与 05/07 及手稿统一；文件内队列名不在此重命名） ---
+LAB_DERIV <- "Derivation"
+LAB_TEMP  <- "Temporal calibration cohort"
+LAB_GEO   <- "Cross-hospital validation cohort"
+# 复合图例键（Treat All (...)）使用短名，避免图例过宽
+short_label <- function(x) {
+  x <- as.character(x)
+  x[x == LAB_TEMP] <- "temporal calibration"
+  x[x == LAB_GEO]  <- "cross-hospital"
+  x
+}
+
 # 字体与字号
 FONT_TITLE  <- 14
 FONT_LABEL  <- 12
@@ -352,8 +364,8 @@ plot_clinical_impact <- function(model_name) {
   # 读取三个队列的预测概率（来自 05_Model_Development 输出）
   cohorts <- list(
     list(name = "Derivation", file = file.path(MODEL_DEV_DIR, paste0("predicted_probabilities_", model_name, "_derivation.csv"))),
-    list(name = "Temporal", file = file.path(MODEL_DEV_DIR, paste0("predicted_probabilities_", model_name, "_temporal.csv"))),
-    list(name = "Geographical", file = file.path(MODEL_DEV_DIR, paste0("predicted_probabilities_", model_name, "_geographical.csv")))
+    list(name = "Temporal calibration cohort", file = file.path(MODEL_DEV_DIR, paste0("predicted_probabilities_", model_name, "_temporal.csv"))),
+    list(name = "Cross-hospital validation cohort", file = file.path(MODEL_DEV_DIR, paste0("predicted_probabilities_", model_name, "_geographical.csv")))
   )
 
   # 阈值序列（从 0.01 到 0.50，步长 0.01，聚焦临床相关区间）
@@ -418,10 +430,10 @@ plot_clinical_impact <- function(model_name) {
 
   # 合并数据
   df_all <- do.call(rbind, plot_list)
-  df_all$Cohort <- factor(df_all$Cohort, levels = c("Derivation", "Temporal", "Geographical"))
+  df_all$Cohort <- factor(df_all$Cohort, levels = c("Derivation", "Temporal calibration cohort", "Cross-hospital validation cohort"))
 
   # 色盲友好配色（与全脚本保持一致）
-  cohort_colors <- c("Derivation" = COL_DERIV, "Temporal" = COL_TEMP, "Geographical" = COL_GEO)
+  cohort_colors <- c("Derivation" = COL_DERIV, "Temporal calibration cohort" = COL_TEMP, "Cross-hospital validation cohort" = COL_GEO)
 
   # ---- 绘制双轴图 ----
   # 提取 Derivation 队列作为主参考，确定右侧 y 轴范围（PPV）
@@ -457,7 +469,7 @@ plot_clinical_impact <- function(model_name) {
     ) +
     scale_color_manual(values = cohort_colors) +
     scale_fill_manual(values = cohort_colors) +
-    scale_linetype_manual(values = c("Derivation" = "solid", "Temporal" = "solid", "Geographical" = "solid")) +
+    scale_linetype_manual(values = c("Derivation" = "solid", "Temporal calibration cohort" = "solid", "Cross-hospital validation cohort" = "solid")) +
     labs(x = "Threshold Probability") +
     theme_bw(base_size = FONT_LABEL, base_family = "sans") +
     theme(
@@ -504,8 +516,8 @@ plot_calibration_curves <- function(model_name, use_calibrated = TRUE, file_suff
   
   cohorts <- list(
     list(name = "Derivation", color = COL_DERIV),
-    list(name = "Temporal", color = COL_TEMP),
-    list(name = "Geographical", color = COL_GEO)
+    list(name = "Temporal calibration cohort", color = COL_TEMP),
+    list(name = "Cross-hospital validation cohort", color = COL_GEO)
   )
   
   all_data <- list()
@@ -571,7 +583,7 @@ plot_calibration_curves <- function(model_name, use_calibrated = TRUE, file_suff
   )
   
   cohort_colors <- setNames(c(COL_DERIV, COL_TEMP, COL_GEO),
-                            c("Derivation", "Temporal", "Geographical"))
+                            c("Derivation", "Temporal calibration cohort", "Cross-hospital validation cohort"))
   
   # ---- 分位数分箱（quantile bin）+ 局部合并（Local Merging）----
   # 核心思想：起始保持 10 个分位数箱子；仅对阳性事件不足（n_pos < 5）的
@@ -722,8 +734,8 @@ plot_dca_curves <- function(model_name, use_calibrated = TRUE, file_suffix = "")
   
   cohorts <- list(
     list(name = "Derivation"),
-    list(name = "Temporal"),
-    list(name = "Geographical")
+    list(name = "Temporal calibration cohort"),
+    list(name = "Cross-hospital validation cohort")
   )
   
   all_dca <- list()
@@ -803,15 +815,15 @@ plot_dca_curves <- function(model_name, use_calibrated = TRUE, file_suffix = "")
   for (nm in names(prev_list)) {
     baseline_list[[length(baseline_list) + 1]] <- data.frame(
       Threshold = thresholds, Net_Benefit = make_treat_all(prev_list[[nm]]),
-      Strategy = paste0("Treat All (", nm, ")"), stringsAsFactors = FALSE)
+      Strategy = paste0("Treat All (", short_label(nm), ")"), stringsAsFactors = FALSE)
   }
   
   # ---- 合并全部曲线 ----
   strategy_levels <- c(
     "Treat None",
     "Treat All (Derivation)", "Derivation",
-    "Treat All (Temporal)", "Temporal",
-    "Treat All (Geographical)", "Geographical"
+    "Treat All (temporal calibration)", "Temporal calibration cohort",
+    "Treat All (cross-hospital)", "Cross-hospital validation cohort"
   )
   all_lines <- bind_rows(c(list(dca_df), baseline_list))
   all_lines$Strategy <- factor(all_lines$Strategy, levels = strategy_levels)
@@ -822,22 +834,22 @@ plot_dca_curves <- function(model_name, use_calibrated = TRUE, file_suffix = "")
     "Treat None"             = "black",
     "Treat All (Derivation)" = "gray30",
     "Derivation"             = COL_DERIV,   # 蓝色 #1f77b4
-    "Treat All (Temporal)"   = "gray50",
-    "Temporal"               = COL_TEMP,    # 橙色 #ff7f0e
-    "Treat All (Geographical)" = "gray70",
-    "Geographical"           = COL_GEO      # 绿色 #2ca02c
+    "Treat All (temporal calibration)"   = "gray50",
+    "Temporal calibration cohort"               = COL_TEMP,    # 橙色 #ff7f0e
+    "Treat All (cross-hospital)" = "gray70",
+    "Cross-hospital validation cohort"           = COL_GEO      # 绿色 #2ca02c
   )
   all_linetypes <- c(
     "Treat None" = "dashed",  # 黑色虚线：所有不治疗，净获益恒 0
     "Treat All (Derivation)" = "solid", "Derivation" = "solid",
-    "Treat All (Temporal)" = "solid", "Temporal" = "solid",
-    "Treat All (Geographical)" = "solid", "Geographical" = "solid"
+    "Treat All (temporal calibration)" = "solid", "Temporal calibration cohort" = "solid",
+    "Treat All (cross-hospital)" = "solid", "Cross-hospital validation cohort" = "solid"
   )
   all_sizes <- c(
     "Treat None" = 0.5,
     "Treat All (Derivation)" = 0.8, "Derivation" = 1.2,
-    "Treat All (Temporal)" = 0.8, "Temporal" = 1.2,
-    "Treat All (Geographical)" = 0.8, "Geographical" = 1.2
+    "Treat All (temporal calibration)" = 0.8, "Temporal calibration cohort" = 1.2,
+    "Treat All (cross-hospital)" = 0.8, "Cross-hospital validation cohort" = 1.2
   )
   
   # 图例标签：Derivation 曲线使用 apparent raw 概率（calibrated 为 in-sample，过度乐观）
@@ -847,8 +859,8 @@ plot_dca_curves <- function(model_name, use_calibrated = TRUE, file_suffix = "")
   # ---- 曲线同色填充区域：各队列模型 NB > max(Treat None=0, Treat All) 的临床价值区间 ----
   region_colors <- c(
     "Derivation"   = COL_DERIV,   # 蓝色
-    "Temporal"     = COL_TEMP,    # 橙色
-    "Geographical" = COL_GEO      # 绿色
+    "Temporal calibration cohort"     = COL_TEMP,    # 橙色
+    "Cross-hospital validation cohort" = COL_GEO      # 绿色
   )
   region_df <- do.call(rbind, lapply(names(prev_list), function(nm) {
     sub <- dca_df[dca_df$Strategy == nm, ]
@@ -962,9 +974,9 @@ plot_continuous_nb <- function(model_name) {
   cohorts <- list(
     list(name = "Derivation", file = paste0("predicted_probabilities_", model_name, "_derivation.csv"),
          color = COL_DERIV),
-    list(name = "Temporal", file = paste0("predicted_probabilities_", model_name, "_temporal.csv"),
+    list(name = "Temporal calibration cohort", file = paste0("predicted_probabilities_", model_name, "_temporal.csv"),
          color = COL_TEMP),
-    list(name = "Geographical", file = paste0("predicted_probabilities_", model_name, "_geographical.csv"),
+    list(name = "Cross-hospital validation cohort", file = paste0("predicted_probabilities_", model_name, "_geographical.csv"),
          color = COL_GEO)
   )
   
@@ -1078,7 +1090,7 @@ plot_continuous_nb <- function(model_name) {
     ta_nb <- prev_i - (1 - prev_i) * (thresholds / (1 - thresholds))
     data.frame(Threshold = thresholds,
                Standardized_NB = if (prev_i > 0) ta_nb / prev_i else rep(0, length(thresholds)),
-               Cohort = paste0("Treat All (", nm, ")"),
+               Cohort = paste0("Treat All (", short_label(nm), ")"),
                stringsAsFactors = FALSE)
   }))
   
@@ -1096,7 +1108,7 @@ plot_continuous_nb <- function(model_name) {
   })
   
   cohort_colors <- setNames(c(COL_DERIV, COL_TEMP, COL_GEO),
-                            c("Derivation", "Temporal", "Geographical"))
+                            c("Derivation", "Temporal calibration cohort", "Cross-hospital validation cohort"))
   
   # 图例标签拆成两行（AUC-NB 单独一行），避免超长文本超出画布右缘
   legend_labels <- sapply(names(auc_info), function(n) {
@@ -1112,48 +1124,48 @@ plot_continuous_nb <- function(model_name) {
   )
   colnames(all_lines)[2] <- "Value"
   all_lines$Cohort <- factor(all_lines$Cohort,
-    levels = c("Derivation", "Temporal", "Geographical",
-               "Treat All (Derivation)", "Treat All (Temporal)", "Treat All (Geographical)",
+    levels = c("Derivation", "Temporal calibration cohort", "Cross-hospital validation cohort",
+               "Treat All (Derivation)", "Treat All (temporal calibration)", "Treat All (cross-hospital)",
                "Treat None"))
   
   all_colors <- c(
     "Derivation"   = COL_DERIV,
-    "Temporal"     = COL_TEMP,
-    "Geographical" = COL_GEO,
+    "Temporal calibration cohort"     = COL_TEMP,
+    "Cross-hospital validation cohort" = COL_GEO,
     "Treat All (Derivation)"   = COL_DERIV,
-    "Treat All (Temporal)"     = COL_TEMP,
-    "Treat All (Geographical)" = COL_GEO,
+    "Treat All (temporal calibration)"     = COL_TEMP,
+    "Treat All (cross-hospital)" = COL_GEO,
     "Treat None"   = "gray30"
   )
   
   all_linetypes <- c(
     "Derivation"   = "solid",
-    "Temporal"     = "solid",
-    "Geographical" = "solid",
+    "Temporal calibration cohort"     = "solid",
+    "Cross-hospital validation cohort" = "solid",
     "Treat All (Derivation)"   = "dashed",
-    "Treat All (Temporal)"     = "dashed",
-    "Treat All (Geographical)" = "dashed",
+    "Treat All (temporal calibration)"     = "dashed",
+    "Treat All (cross-hospital)" = "dashed",
     "Treat None"   = "solid"
   )
   
   all_sizes <- c(
     "Derivation"   = 1.2,
-    "Temporal"     = 1.2,
-    "Geographical" = 1.2,
+    "Temporal calibration cohort"     = 1.2,
+    "Cross-hospital validation cohort" = 1.2,
     "Treat All (Derivation)"   = 0.7,
-    "Treat All (Temporal)"     = 0.7,
-    "Treat All (Geographical)" = 0.7,
+    "Treat All (temporal calibration)"     = 0.7,
+    "Treat All (cross-hospital)" = 0.7,
     "Treat None"   = 0.5
   )
   
-  legend_breaks <- c("Derivation", "Temporal", "Geographical",
-                     "Treat All (Derivation)", "Treat All (Temporal)", "Treat All (Geographical)",
+  legend_breaks <- c("Derivation", "Temporal calibration cohort", "Cross-hospital validation cohort",
+                     "Treat All (Derivation)", "Treat All (temporal calibration)", "Treat All (cross-hospital)",
                      "Treat None")
   legend_labels_full <- c(
     legend_labels[["Derivation"]],
-    legend_labels[["Temporal"]],
-    legend_labels[["Geographical"]],
-    "Treat All (Derivation)", "Treat All (Temporal)", "Treat All (Geographical)",
+    legend_labels[["Temporal calibration cohort"]],
+    legend_labels[["Cross-hospital validation cohort"]],
+    "Treat All (Derivation)", "Treat All (temporal calibration)", "Treat All (cross-hospital)",
     "Treat None"
   )
   
@@ -1215,8 +1227,8 @@ plot_net_intervention_avoided <- function(model_name) {
   thresholds <- seq(0.01, 0.80, by = 0.01)
   cohorts <- list(
     list(name = "Derivation",   file = paste0("predicted_probabilities_", model_name, "_derivation.csv")),
-    list(name = "Temporal",     file = paste0("predicted_probabilities_", model_name, "_temporal.csv")),
-    list(name = "Geographical", file = paste0("predicted_probabilities_", model_name, "_geographical.csv"))
+    list(name = "Temporal calibration cohort",     file = paste0("predicted_probabilities_", model_name, "_temporal.csv")),
+    list(name = "Cross-hospital validation cohort", file = paste0("predicted_probabilities_", model_name, "_geographical.csv"))
   )
   
   all_nia <- list()
@@ -1273,9 +1285,9 @@ plot_net_intervention_avoided <- function(model_name) {
     return(NULL)
   }
   nia_df <- bind_rows(all_nia)
-  nia_df$Cohort <- factor(nia_df$Cohort, levels = c("Derivation", "Temporal", "Geographical"))
+  nia_df$Cohort <- factor(nia_df$Cohort, levels = c("Derivation", "Temporal calibration cohort", "Cross-hospital validation cohort"))
   
-  nia_colors <- c("Derivation" = COL_DERIV, "Temporal" = COL_TEMP, "Geographical" = COL_GEO)
+  nia_colors <- c("Derivation" = COL_DERIV, "Temporal calibration cohort" = COL_TEMP, "Cross-hospital validation cohort" = COL_GEO)
   
   # y 轴下限须覆盖负值区间（有害区），y=0 虚线区分益/害
   nia_y_lo <- min(0, min(nia_df$NIA, na.rm = TRUE) * 1.05)
@@ -1285,8 +1297,8 @@ plot_net_intervention_avoided <- function(model_name) {
     geom_line(linewidth = 1.2) +
     geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", linewidth = 0.5) +
     scale_color_manual(values = nia_colors,
-                       breaks = c("Derivation", "Temporal", "Geographical"),
-                       labels = c("Derivation (apparent raw)", "Temporal", "Geographical")) +
+                       breaks = c("Derivation", "Temporal calibration cohort", "Cross-hospital validation cohort"),
+                       labels = c("Derivation (apparent raw)", "Temporal calibration cohort", "Cross-hospital validation cohort")) +
     coord_cartesian(xlim = c(0, 0.80), ylim = c(nia_y_lo, nia_y_hi)) +
     scale_x_continuous(limits = c(0, 0.80), breaks = seq(0, 0.8, by = 0.1),
                        labels = scales::label_number(accuracy = 0.1)) +
@@ -1355,7 +1367,7 @@ main <- function() {
   # [5/10] 截距重校准补充图已取消：05 不再做截距重校准（需要外部队列自身结局，
   # 属部分样本内拟合），故无 *_intercept_recalibrated.csv 输入，不再生成该套图。
   
-  # [6/10] 决策曲线 DCA（Raw 主图）
+  # [6/10] 决策曲线 DCA（补充图；P0-1 路线B：不再进主图）
   tryCatch(plot_dca_curves(model_name, use_calibrated = FALSE, file_suffix = ""),
            error = function(e) {
     cat("  ERROR in DCA curves (raw): ", e$message, "\n")
@@ -1397,11 +1409,13 @@ main <- function() {
                   paste0("Figure2_Main_Calibration_Raw_", model_name))
   rename_to_final(paste0("Calibration_Curves_", model_name),
                   paste0("eFigure1_Calibration_Platt_", model_name))
-  # DCA 两套：Raw 主图 / Platt 补充图
+  # DCA 两套：P0-1 路线B —— 决策曲线整体降级为补充材料探索性分析（不再进主图）
   rename_to_final(paste0("DCA_Curves_Pre_Calibration_", model_name),
-                  paste0("Figure2_Main_DCA_Raw_", model_name))
+                  paste0("eFigure2_DCA_Raw_", model_name))
   rename_to_final(paste0("DCA_Curves_", model_name),
-                  paste0("eFigure1_DCA_Platt_", model_name))
+                  paste0("eFigure3_DCA_Platt_", model_name))
+  cat("  NOTE (P0-1 route B): DCA is supplementary/exploratory; the main-text clinical-utility figure",
+      "retains only the calibration panel.\n")
   
   cat("\n")
   cat("=", strrep("=", 76), "=\n", sep = "")

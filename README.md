@@ -18,6 +18,8 @@ Each folder has its own README with installation and usage details.
 from it.** The four cohorts are available from the corresponding author on reasonable
 request under the conditions described in [Data availability](#data-availability).
 
+**Version** 1.1.0 · final analysis date **1 October 2026** · see [Version history](#version-history).
+
 ---
 
 ## Repository layout
@@ -26,7 +28,7 @@ request under the conditions described in [Data availability](#data-availability
 .
 ├── Code/
 │   ├── README.md            pipeline documentation
-│   ├── 01 … 07              analysis scripts
+│   ├── 01 … 09              analysis scripts
 │   ├── pipeline_lib.py      shared fit/transform library
 │   └── gen_report.py        plain-text summary
 │   └── (place the four cohort CSV files in the repository root, beside Code/)
@@ -76,9 +78,14 @@ python main.py --selftest     # headless check, writes _selftest.txt
 python build_exe.py           # optional: single-file Windows executable in dist/
 ```
 
-The application reproduces the pipeline's predicted probabilities to within
-5.0 × 10⁻⁷ across all four cohorts. It is a research decision aid: it does not read
-images and does not replace coronary CT angiography interpretation or clinical judgement.
+The application reproduces the pipeline's predicted probabilities for **complete cases** to
+within 5.0 × 10⁻⁷. For the small number of patients with a missing model input (24 of 1,217
+across the four cohorts) the application substitutes the derivation-cohort median, whereas the
+pipeline used random-forest iterative imputation, so those probabilities differ by up to about
+0.07; the per-cohort distribution is written to
+`Revision Statistics/parity_missing_input_differences.csv` by `software/tools/test_parity.py`.
+It is a research decision aid: it does not read images and does not replace coronary CT
+angiography interpretation or clinical judgement.
 
 ---
 
@@ -107,3 +114,10 @@ approval and the data-use agreement.
 > validation study.
 
 Bibliographic details will be added once the manuscript is published.
+
+## Version history
+
+| Version | Date | Changes |
+|---|---|---|
+| 1.1.0 | 2026-10-01 | Revision round: cohort labels aligned with the manuscript (temporal calibration cohort, cross-hospital validation cohort, prediction-locked cohort); per-fold selection scalars written to `fold_scalars.csv`; new `08_Revision_Statistics.py` (primary estimate with patient-level BCa interval, paired ΔBrier) and `09_Baseline_and_Subgroups.py` (age–sex and age–sex–diabetes–smoking comparators, subgroup performance with interaction tests); decision-curve output moved to supplementary figures; parity statement restricted to complete cases and missing-input differences reported. |
+| 1.0.0 | 2026-08-05 | First public release accompanying the original submission. |

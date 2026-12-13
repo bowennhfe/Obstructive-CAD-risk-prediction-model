@@ -143,6 +143,8 @@ def display_feature_name(name):
 # =============================================================================
 # Global Configuration
 # =============================================================================
+# P0-8：最终分析日（数据冻结日），手稿时间线与本报告共用
+ANALYSIS_DATE = "2026-10-01"
 RANDOM_STATE = 123
 N_JOBS = max(1, (os.cpu_count() or 1) // 2)
 BOOTSTRAP_ITER = 1000
@@ -151,8 +153,8 @@ BOOTSTRAP_ITER = 1000
 # 蓝-橙-绿组合对红绿色盲友好；固定队列顺序颜色映射，保证跨脚本一致。
 COLORBLIND_PALETTE = {
     "Derivation": "#1f77b4",   # blue
-    "Temporal": "#ff7f0e",     # orange
-    "Geographical": "#2ca02c", # green
+    "Temporal calibration cohort": "#ff7f0e",     # orange
+    "Cross-hospital validation cohort": "#2ca02c", # green
 }
 COHORT_FALLBACK_COLORS = ["#d62728", "#9467bd", "#8c564b"]  # 仅当出现第4+队列时使用
 
@@ -1095,7 +1097,7 @@ def plot_radar_chart(metrics_dict, model_name, result_dir, title_prefix="AB_Scor
         title_prefix: "AB_Score" or "AUC" — determines chart title and filename.
     """
     metrics_list = ["AUC", "1-Brier", "Sensitivity", "Specificity", "F1"]
-    available_cohorts = [c for c in ["Derivation", "Temporal", "Geographical"]
+    available_cohorts = [c for c in ["Derivation", "Temporal calibration cohort", "Cross-hospital validation cohort"]
                          if c in metrics_dict and metrics_dict[c].get("AUC", 0) > 0]
     # 色盲友好配色：固定队列顺序映射（与全脚本 COLORBLIND_PALETTE 一致）
     colors = {c: COLORBLIND_PALETTE.get(c, COHORT_FALLBACK_COLORS[i % len(COHORT_FALLBACK_COLORS)])
@@ -1399,7 +1401,7 @@ def plot_auprc_gain_bar(metrics_dict, preds_dict, model_name, result_dir):
     Displays gain multiplier (AUPRC / prevalence) above each model bar.
     Enhanced with high-contrast colors, arrow annotations, and grid lines.
     """
-    cohort_order = ["Derivation", "Temporal", "Geographical"]
+    cohort_order = ["Derivation", "Temporal calibration cohort", "Cross-hospital validation cohort"]
     available = [c for c in cohort_order if c in metrics_dict and "AUPRC" in metrics_dict[c]]
 
     # Compute prevalence (random baseline) from preds_dict
@@ -1453,8 +1455,8 @@ def plot_auprc_gain_bar(metrics_dict, preds_dict, model_name, result_dir):
     # Geo: red bold large — visual focal point; Temporal: deliberately subdued
     gain_style = {
         "Derivation":   {"color": "black",   "size": 10, "weight": "normal"},
-        "Temporal":     {"color": "#666666", "size": 9,  "weight": "normal"},
-        "Geographical": {"color": "#CC0000", "size": 14, "weight": "bold"},
+        "Temporal calibration cohort":     {"color": "#666666", "size": 9,  "weight": "normal"},
+        "Cross-hospital validation cohort": {"color": "#CC0000", "size": 14, "weight": "bold"},
     }
     for i, c in enumerate(available):
         val = model_auprc[c]
@@ -1511,7 +1513,7 @@ def plot_brier_skill_score(metrics_dict, preds_dict, model_name, result_dir, pre
     Derivation 点估计取 metrics_dict 的 raw apparent Brier，故其 bootstrap 也必须
     用 raw 概率（preds_dict_raw），否则 CI 会围绕一个不同口径的 Brier 展开。
     """
-    cohort_order = ["Derivation", "Temporal", "Geographical"]
+    cohort_order = ["Derivation", "Temporal calibration cohort", "Cross-hospital validation cohort"]
     available = [c for c in cohort_order if c in metrics_dict and "Brier" in metrics_dict[c]
                  and c in preds_dict]
 
@@ -2093,11 +2095,11 @@ if has_geo:
 X_scaled = {"Derivation": X_train}
 y_data = {"Derivation": y_train}
 if has_temporal:
-    X_scaled["Temporal"] = X_temporal
-    y_data["Temporal"] = y_temporal
+    X_scaled["Temporal calibration cohort"] = X_temporal
+    y_data["Temporal calibration cohort"] = y_temporal
 if has_geo:
-    X_scaled["Geographical"] = X_geo
-    y_data["Geographical"] = y_geo
+    X_scaled["Cross-hospital validation cohort"] = X_geo
+    y_data["Cross-hospital validation cohort"] = y_geo
 # NOTE: 特征已由 01/03 预处理流水线完成 RobustScaler 标准化（scaler 参数存于
 # preprocessing_objects.joblib，06 脚本据此反标准化）。05 不重新拟合 scaler，
 # 因此不再生成占位用的 scaler_{model_name}.pkl 假文件。
@@ -2196,11 +2198,11 @@ geo_calibrator = None
 final_cutoff_geo = final_cutoff_calibrated
 if has_geo and has_temporal:
     geo_calibrator = LogisticRegression(penalty=None, solver='lbfgs', max_iter=1000)
-    geo_calibrator.fit(raw_logits_all["Temporal"].reshape(-1, 1), y_data["Temporal"])
+    geo_calibrator.fit(raw_logits_all["Temporal calibration cohort"].reshape(-1, 1), y_data["Temporal calibration cohort"])
     geo_intercept = geo_calibrator.intercept_[0]
     geo_slope = geo_calibrator.coef_[0][0]
     final_cutoff_geo = geo_calibrator.predict_proba(np.array([[final_cutoff_logit]]))[:, 1][0]
-    print(f"  Geographical calibrator (fitted on Temporal, n={len(y_data['Temporal'])}): "
+    print(f"  Geographical calibrator (fitted on Temporal, n={len(y_data['Temporal calibration cohort'])}): "
           f"Intercept={geo_intercept:.4f}, Slope={geo_slope:.4f}")
     print(f"  Geographical calibrated cutoff: {final_cutoff_geo:.4f}")
     geo_calibrator_path = os.path.join(RESULT_DIR, f"calibrator_geo_{model_name}.pkl")
@@ -2214,7 +2216,7 @@ else:
 
 for cohort_name in X_scaled:
     y_true = y_data[cohort_name]
-    if cohort_name == "Geographical" and geo_calibrator is not None:
+    if cohort_name == "Cross-hospital validation cohort" and geo_calibrator is not None:
         y_prob = geo_calibrator.predict_proba(raw_logits_all[cohort_name].reshape(-1, 1))[:, 1]
     else:
         y_prob = calib_model.predict_proba(raw_logits_all[cohort_name].reshape(-1, 1))[:, 1]
@@ -2261,7 +2263,7 @@ for cohort, (y_true, y_prob) in preds_dict.items():
         metrics_dict_raw[cohort] = m_raw
         # 2. Recalibrated（地理集用 Temporal 校准器映射后的截断值）
         cohort_cutoff = (final_cutoff_geo
-                         if (cohort == "Geographical" and geo_calibrator is not None)
+                         if (cohort == "Cross-hospital validation cohort" and geo_calibrator is not None)
                          else final_cutoff_calibrated)
         m = compute_metrics(y_true, y_prob, cohort_cutoff)
         metrics_dict[cohort] = m
@@ -2309,7 +2311,7 @@ for cohort, (y_true, y_prob) in preds_dict.items():
         "Self_F1": f1_self,
         "Applied_Cutoff_from_Derivation_Raw": final_cutoff,
         "Applied_Cutoff_Recalibrated": (final_cutoff_geo
-                                        if (cohort == "Geographical" and geo_calibrator is not None)
+                                        if (cohort == "Cross-hospital validation cohort" and geo_calibrator is not None)
                                         else final_cutoff_calibrated),
         "Applied_Sensitivity": metrics_dict[cohort]["Sensitivity"],
         "Applied_Specificity": metrics_dict[cohort]["Specificity"],
@@ -2380,7 +2382,7 @@ for cohort in preds_dict:
                "AUC_Estimation": "Bootstrap mean (calibrated probs)"}
     row_cal.update(m)
     row_cal["Apparent_AUC"] = m["AUC"]
-    if cohort == "Geographical" and geo_calibrator is not None:
+    if cohort == "Cross-hospital validation cohort" and geo_calibrator is not None:
         row_cal["Cutoff_Source"] = "mapped via Temporal-fitted Platt calibrator"
     else:
         row_cal["Cutoff_Source"] = "mapped via Derivation-fitted Platt calibrator"
@@ -2515,6 +2517,10 @@ if len(_p_vals) > 0:
 auc_comparison_df = pd.DataFrame(auc_comparison_results)
 auc_comparison_csv = os.path.join(RESULT_DIR, "auc_comparison_results.csv")
 auc_comparison_df.to_csv(auc_comparison_csv, index=False, float_format='%.6f')
+print("  NOTE (P0-2): Derivation side of these pairwise tests uses the selected-model "
+      "out-of-fold predictions (0.792), which still carry the algorithm-selection bias. "
+      "Differences against the single primary (procedure-level) estimate, with intervals, "
+      "are produced by 08_Revision_Statistics.py.")
 
 # Hosmer-Lemeshow test
 # 基于 RAW（未校准）预测概率计算，与外部验证集 raw 指标口径一致；
@@ -2598,14 +2604,14 @@ except Exception as e:
 # 2b. 地理集校准度改善（Raw vs 时间集校准后）
 print("\n[5/12] Geographical Calibration Improvement")
 try:
-    if "Geographical" in preds_dict and "Geographical" in preds_dict_raw:
-        y_g, p_g_cal = preds_dict["Geographical"]
-        _, p_g_raw = preds_dict_raw["Geographical"]
+    if "Cross-hospital validation cohort" in preds_dict and "Cross-hospital validation cohort" in preds_dict_raw:
+        y_g, p_g_cal = preds_dict["Cross-hospital validation cohort"]
+        _, p_g_raw = preds_dict_raw["Cross-hospital validation cohort"]
         hl_g_raw = hosmer_lemeshow_test(y_g, p_g_raw, g=10)[1]
         hl_g_cal = hosmer_lemeshow_test(y_g, p_g_cal, g=10)[1]
-        plot_calibration_improvement("Geographical", y_g, p_g_raw, p_g_cal,
-                                     metrics_dict_raw["Geographical"],
-                                     metrics_dict["Geographical"],
+        plot_calibration_improvement("Cross-hospital validation cohort", y_g, p_g_raw, p_g_cal,
+                                     metrics_dict_raw["Cross-hospital validation cohort"],
+                                     metrics_dict["Cross-hospital validation cohort"],
                                      hl_g_raw, hl_g_cal,
                                      model_name, RESULT_DIR)
     else:
@@ -2658,8 +2664,8 @@ try:
         nested_cv_df = nested_cv_all[nested_cv_all["model"] == model_name].copy()
     # 各外部队列的校准截断值可能不同（地理集用时间集校准器映射）
     _cal_cutoffs = {c: final_cutoff_calibrated for c in preds_dict if c != "Derivation"}
-    if geo_calibrator is not None and "Geographical" in _cal_cutoffs:
-        _cal_cutoffs["Geographical"] = final_cutoff_geo
+    if geo_calibrator is not None and "Cross-hospital validation cohort" in _cal_cutoffs:
+        _cal_cutoffs["Cross-hospital validation cohort"] = final_cutoff_geo
     plot_confusion_matrices(preds_dict, model_name, _cal_cutoffs, RESULT_DIR,
                             nested_cv_df=nested_cv_df, cutoff_raw=final_cutoff)
 except Exception as e:
@@ -2686,7 +2692,8 @@ report_lines = []
 report_lines.append("=" * 70)
 report_lines.append(f"Model Development Report — {model_name}")
 report_lines.append("=" * 70)
-report_lines.append(f"Date: {pd.Timestamp.now().strftime('%Y-%m-%d %H:%M:%S')}")
+report_lines.append(f"Final analysis date: {ANALYSIS_DATE}")
+report_lines.append(f"Run timestamp: {pd.Timestamp.now().strftime('%Y-%m-%d %H:%M:%S')}")
 report_lines.append(f"Model: {model_name}")
 report_lines.append(f"Python: {sys.version}")
 report_lines.append(f"scikit-learn: {_sklearn.__version__}")
@@ -2894,7 +2901,7 @@ print(f"  Report saved: {report_path}")
 # constitute partial in-sample fitting.
 # =============================================================================
 
-EXTERNAL_COHORT_KEYS = ["Temporal", "Geographical"]
+EXTERNAL_COHORT_KEYS = ["Temporal calibration cohort", "Cross-hospital validation cohort"]
 
 # 组织两套表格行（列顺序固定，仅保留存在的列）
 _TABLE2_COLS = ["Cohort", "Calibration_Status", "AUC", "AUC_CI_Lower", "AUC_CI_Upper",
@@ -3006,8 +3013,8 @@ else:
     print("-" * 70)
 
     # 地理集概率直接复用上文（Recalibrated = Temporal 校准器；Raw = 原始概率）
-    y_prob_geo = preds_dict["Geographical"][1]
-    y_prob_geo_raw = preds_dict_raw["Geographical"][1]
+    y_prob_geo = preds_dict["Cross-hospital validation cohort"][1]
+    y_prob_geo_raw = preds_dict_raw["Cross-hospital validation cohort"][1]
     geo_auc_overall = roc_auc_score(y_geo, y_prob_geo)
     print(f"  Overall Geo AUC (Calibrated) = {geo_auc_overall:.4f}")
 

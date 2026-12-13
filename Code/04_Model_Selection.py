@@ -36,7 +36,8 @@
 #     外部验证流程使用；不参与外层 OOF 评估）
 # 输出（均在 E:\new\Model Selection）：
 #   - oof_predictions_all_models.csv（列: model, fold, y_true, y_pred_prob）
-#     内容取 repeat 1 的代表性 OOF（每例一行），下游 05/06/07 可直接读
+#     内容取 repeat 1 的折外 OOF（每例一行；该重复预先固定，用于可复现的患者级预测，
+#     不作为代表性性能估计），下游 05/06/07 可直接读
 #   - nested_cv_leakage_free_oof.csv（同上，防泄漏版命名副本）
 #   - oof_predictions_all_repeats.csv（全量: model, repeat, fold, y_true, y_pred_prob）
 #   - model_selection_metrics.csv（重复级均值 + SE 口径，列名向下兼容）
@@ -507,6 +508,24 @@ def run_r_feature_selection(csv_in, txt_out, fold_dir):
     return feats
 
 
+def _read_fold_scalars(fold_dir):
+    """读取 R 桥在折内写出的选择标量（k、两阈值、输入/共识特征数）。
+
+    P0-2 路线②审计：这三个标量必须在每一折内重新估计，而非沿用全集结果。
+    03_feature_selection.R 的桥接模式在折目录写出 fold_scalars_bridge.csv，
+    此处原样收集，供 fold_scalars.csv 汇总与断言校验。
+    缺失时返回 NaN 并告警（兼容旧版 R 脚本产出的折目录）。
+    """
+    p = os.path.join(fold_dir, "fold_scalars_bridge.csv")
+    if not os.path.exists(p):
+        print(f"  WARNING: fold scalars not found ({p}); recording NaN")
+        return {"n_input_features": np.nan, "n_consensus_features": np.nan,
+                "mrmr_k": np.nan, "lasso_threshold": np.nan,
+                "mrmr_threshold_pct": np.nan}
+    row = pd.read_csv(p).iloc[0].to_dict()
+    return row
+
+
 def _pareto_best_trial(study, context):
     """多目标（AUC↑ Brier↓）Pareto 前沿上取 AB_Score 最大者（与旧版一致）。"""
     try:
@@ -877,6 +896,7 @@ results = {m: {"fold_aucs": [], "fold_briers": [], "fold_cutoffs": [],
                "inner_ab_scores": [], "oof_by_repeat": [], "repeat_metrics": []}
            for m in MODEL_LIST}
 fold_feature_rows = []  # foldwise_selected_features.csv 的长表行（含 repeat 列）
+fold_scalar_rows = []   # fold_scalars.csv：每折的 k / LASSO 阈值 / mRMRe 阈值（P0-2 路线②审计）
 
 # ---------------------------------------------------------------------------
 # Step 3: 外层重复 × 折双层循环
@@ -918,6 +938,11 @@ for rep_idx, outer_splits in enumerate(outer_splits_by_repeat, 1):
         # --- 3b. R 特征选择文件桥（4 方法共识，仅折内 train） ---
         feats_txt = os.path.join(fold_dir, f"{tag}_selected_features.txt")
         selected_r = run_r_feature_selection(train_csv, feats_txt, fold_dir)
+
+        # --- 3b-2. 折内选择标量落盘（P0-2 路线②：k 与两阈值均为折内重估，非全集固定） ---
+        _scal = _read_fold_scalars(fold_dir)
+        _scal.update({"repeat": rep_idx, "fold": fold_idx})
+        fold_scalar_rows.append(_scal)
 
         # R 点名（check.names 点名）→ 原始列名；noise_feature 不进入建模特征
         name_map = {r_make_names(c): c for c in train_final.columns}
@@ -987,6 +1012,7 @@ for rep_idx, outer_splits in enumerate(outer_splits_by_repeat, 1):
                 results[model_name]["inner_ab_scores"].append(inner_ab)
                 for i in range(len(y_te)):
                     repeat_records[model_name].append({
+                        "ID": ids_te[i],
                         "model": model_name,
                         "repeat": rep_idx,
                         "fold": fold_idx,
@@ -1037,6 +1063,33 @@ for rep_idx, outer_splits in enumerate(outer_splits_by_repeat, 1):
                                    rep_df["y_pred_prob"].values))
     n_ok = sum(1 for m in MODEL_LIST if len(results[m]["oof_by_repeat"][-1]) > 0)
     print(f"  Repeat {rep_idx} finished: {n_ok}/{len(MODEL_LIST)} models produced OOF")
+
+# ---------------------------------------------------------------------------
+# Step 3f: 折级选择标量汇总（P0-2 路线②）
+#   目的：把「mRMRe 特征数 k」「mRMRe 稳定性阈值」「LASSO 稳定性阈值」三个
+#   曾被认为取自全队列的标量，逐折记录并证明它们在折内重新估计（取值随折变化）。
+#   输出 fold_scalars.csv 供手稿方法学段与补充材料引用。
+# ---------------------------------------------------------------------------
+if fold_scalar_rows:
+    fs_df = pd.DataFrame(fold_scalar_rows)
+    fs_path = os.path.join(RESULT_DIR, "fold_scalars.csv")
+    fs_df.to_csv(fs_path, index=False)
+    print(f"\n  Saved: {fs_path} ({len(fs_df)} rows = {N_REPEATS}×{OUTER_FOLDS} folds)")
+    for _col, _label in [("mrmr_k", "mRMRe k"),
+                         ("lasso_threshold", "LASSO threshold"),
+                         ("mrmr_threshold_pct", "mRMRe threshold (%)"),
+                         ("n_consensus_features", "consensus features")]:
+        if _col in fs_df.columns:
+            _vals = pd.to_numeric(fs_df[_col], errors="coerce").dropna()
+            if len(_vals) > 0:
+                _u = np.sort(_vals.unique())
+                print(f"    {_label}: median {_vals.median():g}, "
+                      f"range {_vals.min():g}-{_vals.max():g}, "
+                      f"{len(_u)} distinct value(s) across folds")
+                if len(_u) < 2:
+                    print(f"    *** WARNING: {_label} takes a single value in all folds — "
+                          f"verify it is estimated inside the fold, not fixed from the whole cohort ***")
+
 
 # ---------------------------------------------------------------------------
 # Step 4: 汇总 OOF 预测
@@ -1221,7 +1274,7 @@ bias_note = f"""模型选择偏倚口径说明（04_Model_Selection.py v3 自动
 - 不确定性 = 重复级经验标准误 SE = SD(重复级指标) / sqrt(N_REPEATS)。
   该 SE 是重复级经验标准误（衡量对外层数据划分的敏感性），
   不构成严格意义上的抽样置信区间；CI 列（均值±1.96SE）仅供一致性参考。
-- 对照文件 nested_cv_oof_bca_ci.csv：对 repeat 1 的代表性 OOF 另算 BCa
+- 对照文件 nested_cv_oof_bca_ci.csv：对预先固定的 repeat 1 OOF 另算 BCa
   bootstrap 区间（{BOOTSTRAP_ITER} 次重抽 + jackknife）。两种区间含义不同：
   BCa 反映样本抽样不确定性，重复级 SE 反映外层划分敏感性；两者列并置仅为
   交叉核对，不写入 model_selection_metrics.csv，也不替代重复级 SE 口径。
@@ -1239,7 +1292,8 @@ bias_note = f"""模型选择偏倚口径说明（04_Model_Selection.py v3 自动
 
 OOF 文件说明：
 - oof_predictions_all_models.csv / nested_cv_leakage_free_oof.csv
-  = repeat 1 的代表性 OOF（每例一行，列结构不变，供下游 05/06/07 直接读取）。
+  = repeat 1 的折外 OOF（每例一行，列结构不变，供下游 05/06/07 直接读取；
+    该重复为预先固定，用于可复现的患者级预测，不作为代表性性能估计）。
 - oof_predictions_all_repeats.csv = 全部 {N_REPEATS} 次重复的完整 OOF
   （列: model, repeat, fold, y_true, y_pred_prob）。
 

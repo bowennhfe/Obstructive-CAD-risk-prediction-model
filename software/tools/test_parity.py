@@ -83,6 +83,7 @@ def main() -> int:
     ok = True
     total = 0
     worst = 0.0
+    missing_report = []   # P0-9: 缺失输入病例的差异分布（方向与幅度）
 
     print(f"model: n = {inf.META['n_derivation']}, events = {inf.META['n_events']}; "
           f"calibrator slope {inf.CAL_SLOPE:.6f}, intercept {inf.CAL_INTERCEPT:.6f}; "
@@ -96,17 +97,34 @@ def main() -> int:
         ref_cal = pred[col_cal].to_numpy(float) if col_cal in pred.columns else None
 
         diffs, diffs_cal, complete = [], [], []
+        signed_missing = []
         for i, row in raw.iterrows():
             pr = predict(build(row), with_contributions=False)
             diffs.append(abs(pr.raw_probability - ref_raw[i]))
             if ref_cal is not None:
                 diffs_cal.append(abs(pr.probability - ref_cal[i]))
-            complete.append(bool(row[REQUIRED].notna().all()))
+            is_complete = bool(row[REQUIRED].notna().all())
+            complete.append(is_complete)
+            if not is_complete:
+                signed_missing.append(float(pr.raw_probability) - float(ref_raw[i]))
 
         diffs = np.array(diffs)
         complete = np.array(complete)
         m_complete = float(diffs[complete].max())
         m_missing = float(diffs[~complete].max()) if (~complete).any() else 0.0
+        if signed_missing:
+            sm = np.array(signed_missing)
+            missing_report.append({
+                "cohort": name,
+                "n_missing_input": int(sm.size),
+                "median_signed_diff": float(np.median(sm)),
+                "min_signed_diff": float(sm.min()),
+                "max_signed_diff": float(sm.max()),
+                "median_abs_diff": float(np.median(np.abs(sm))),
+                "max_abs_diff": float(np.abs(sm).max()),
+                "n_app_higher": int((sm > 0).sum()),
+                "n_app_lower": int((sm < 0).sum()),
+            })
         cal_txt = ""
         if diffs_cal:
             dc = np.array(diffs_cal)
@@ -156,6 +174,20 @@ def main() -> int:
         print("  the stored cut-off is not the image of the raw cut-off under the calibrator")
 
     print(f"\ncohorts scored: {total} patients")
+
+    # --- P0-9: 缺失输入病例差异分布（供补充材料表格） -----------------------------------
+    if missing_report:
+        out_dir = os.path.join(EXP, "Revision Statistics")
+        os.makedirs(out_dir, exist_ok=True)
+        out_csv = os.path.join(out_dir, "parity_missing_input_differences.csv")
+        pd.DataFrame(missing_report).to_csv(out_csv, index=False, float_format="%.6f")
+        print(f"\nmissing-input difference distribution -> {out_csv}")
+        for r in missing_report:
+            print(f"  {r['cohort']:12s} n={r['n_missing_input']:3d}  "
+                  f"median {r['median_signed_diff']:+.4f}  "
+                  f"range {r['min_signed_diff']:+.4f} to {r['max_signed_diff']:+.4f}  "
+                  f"(app higher {r['n_app_higher']}, lower {r['n_app_lower']})")
+
     print("RESULT:", "PASS" if ok and worst < 1e-6 else "FAIL")
     return 0 if ok else 1
 

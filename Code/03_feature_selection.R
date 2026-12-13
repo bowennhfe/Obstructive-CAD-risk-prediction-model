@@ -1659,6 +1659,22 @@ if (BRIDGE_MODE) {
   }
   writeLines(final_features, BRIDGE_OUTPUT)
   cat("BRIDGE: final features written to ", BRIDGE_OUTPUT, "\n", sep = "")
+
+  # --- P0-2 路线②：折内选择标量的机器可读落盘 ---
+  # 断言这三个标量都在本折（本函数调用内）重新估计，而非沿用全队列固定值。
+  .get <- function(nm) if (exists(nm, inherits = TRUE)) get(nm) else NA
+  .scalars <- data.frame(
+    n_input_features     = ncol(X),
+    n_consensus_features = length(final_features),
+    mrmr_k               = .get("optimal_k_final"),
+    lasso_threshold      = .get("threshold_LASSO_optimized"),
+    mrmr_threshold_pct   = .get("mrmre_threshold"),
+    stringsAsFactors     = FALSE
+  )
+  write.csv(.scalars, file.path(OUTPUT_DIR, "fold_scalars_bridge.csv"), row.names = FALSE)
+  cat("BRIDGE: fold scalars (k=", .scalars$mrmr_k,
+      ", lasso=", .scalars$lasso_threshold,
+      ", mrmre=", .scalars$mrmr_threshold_pct, "%)\n", sep = "")
 }
 
 print("\n========================================")

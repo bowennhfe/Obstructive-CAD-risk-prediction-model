@@ -83,10 +83,10 @@ if TEMPORAL_MODE not in ("calibration", "merge"):
 
 # 两套结果的命名（随模式变化）
 if TEMPORAL_MODE == "merge":
-    SET1_NAME, SET2_NAME = "Before retraining (Derivation only)", "After retraining (Derivation + Temporal)"
+    SET1_NAME, SET2_NAME = "Before retraining (Derivation only)", "After retraining (Derivation + Temporal calibration cohort)"
     SET1_TAG,  SET2_TAG  = "Before retraining", "After retraining"
 else:
-    SET1_NAME, SET2_NAME = "Raw", "Recalibrated (Temporal)"
+    SET1_NAME, SET2_NAME = "Raw", "Recalibrated (Temporal calibration cohort)"
     SET1_TAG,  SET2_TAG  = "Without calibration", "With calibration"
 
 # Paths
@@ -677,8 +677,8 @@ def _fmt(m):
             f"AUPRC={m['AUPRC']:.3f}, Brier={m['Brier']:.3f}")
 
 print(f"  Derivation (apparent)  : {_fmt(m_der_der)}")
-print(f"  Blinded [{SET1_NAME}] : {_fmt(m_blind_raw)}")
-print(f"  Blinded [{SET2_NAME}] : {_fmt(m_blind_cal)}")
+print(f"  Prediction-locked [{SET1_NAME}] : {_fmt(m_blind_raw)}")
+print(f"  Prediction-locked [{SET2_NAME}] : {_fmt(m_blind_cal)}")
 for tag, m in [(SET1_NAME, m_blind_raw), (SET2_NAME, m_blind_cal)]:
     print(f"    [{tag}] clinical: Acc={m['Accuracy']:.3f}, Sens={m['Sensitivity']:.3f}, "
           f"Spec={m['Specificity']:.3f}, PPV={m['PPV']:.3f}, NPV={m['NPV']:.3f}, F1={m['F1']:.3f}")
@@ -689,7 +689,7 @@ for tag, m in [(SET1_NAME, m_blind_raw), (SET2_NAME, m_blind_cal)]:
 # HL tests
 hl_chi_raw, hl_dof_raw, hl_p_raw = hosmer_lemeshow_test(y_blind, blind_prob_raw, g=10)
 hl_chi_cal, hl_dof_cal, hl_p_cal = hosmer_lemeshow_test(y_blind, blind_prob_cal, g=10)
-print(f"  Hosmer-Lemeshow (Blinded): [{SET1_NAME}] chi2={hl_chi_raw:.3f}, p={hl_p_raw:.4f} | "
+print(f"  Hosmer-Lemeshow (Prediction-locked): [{SET1_NAME}] chi2={hl_chi_raw:.3f}, p={hl_p_raw:.4f} | "
       f"[{SET2_NAME}] chi2={hl_chi_cal:.3f}, p={hl_p_cal:.4f}")
 
 # AUC comparison: 参考侧使用 nested-CV OOF（无偏），而不是 Derivation apparent
@@ -748,7 +748,7 @@ for v in CONT_VARS:
         p = np.nan
     t1_rows.append({"Variable": v, "Type": "Continuous",
                     "Derivation (mean±SD)": f"{a.mean():.2f} ± {a.std():.2f}",
-                    "Blinded (mean±SD)": f"{b.mean():.2f} ± {b.std():.2f}",
+                    "Prediction-locked (mean±SD)": f"{b.mean():.2f} ± {b.std():.2f}",
                     "P_value": p})
 for v in BIN_VARS:
     a = der_raw[v].dropna().astype(int).values
@@ -760,7 +760,7 @@ for v in BIN_VARS:
         p = np.nan
     t1_rows.append({"Variable": v, "Type": "Binary",
                     "Derivation (n,%)": f"{int(a.sum())} ({100*a.mean():.1f}%)",
-                    "Blinded (n,%)": f"{int(b.sum())} ({100*b.mean():.1f}%)",
+                    "Prediction-locked (n,%)": f"{int(b.sum())} ({100*b.mean():.1f}%)",
                     "P_value": p})
 pd.DataFrame(t1_rows).to_csv(os.path.join(RESULT_DIR, "blinded_table1_baseline.csv"),
                              index=False, float_format="%.4f")
@@ -777,7 +777,7 @@ spec_s = tn_s / (tn_s + fp_s) if (tn_s + fp_s) else 0
 pd.DataFrame([
     {"Calibration": SET2_NAME, "Cutoff_Type": "Applied (Derivation optimal)",
      "Cutoff": final_cutoff_cal, "Sensitivity": m_blind_cal["Sensitivity"], "Specificity": m_blind_cal["Specificity"]},
-    {"Calibration": SET2_NAME, "Cutoff_Type": "Self-optimal (Blinded Youden)",
+    {"Calibration": SET2_NAME, "Cutoff_Type": "Self-optimal (prediction-locked Youden)",
      "Cutoff": self_cut, "Sensitivity": sens_s, "Specificity": spec_s},
 ]).to_csv(os.path.join(RESULT_DIR, "blinded_cutoff_sensitivity.csv"),
           index=False, float_format="%.6f")
@@ -799,7 +799,7 @@ summary.to_csv(os.path.join(RESULT_DIR, "blinded_validation_summary.csv"),
                index=False, float_format="%.4f")
 
 # --- Calibrator table ---
-pd.DataFrame([{"Temporal_Mode": TEMPORAL_MODE, "Calibration_Set": "Temporal" if TEMPORAL_MODE == "calibration" else "(none)",
+pd.DataFrame([{"Temporal_Mode": TEMPORAL_MODE, "Calibration_Set": "Temporal calibration cohort" if TEMPORAL_MODE == "calibration" else "(none)",
                "Slope_logit": cal_a, "Intercept_logit": cal_b,
                "Cutoff_Raw": final_cutoff, "Cutoff_Recalibrated": final_cutoff_cal}]).to_csv(
     # merge 模式下校准器不存在（cal_a/cal_b 为 NaN），统一写空字段而非 "NaN"，
@@ -809,7 +809,7 @@ pd.DataFrame([{"Temporal_Mode": TEMPORAL_MODE, "Calibration_Set": "Temporal" if 
 
 # --- HL table (仅第二套结果) ---
 pd.DataFrame([
-    {"Cohort": "Blinded", "Calibration_Status": SET2_NAME,
+    {"Cohort": "Prediction-locked", "Calibration_Status": SET2_NAME,
      "Chi2": hl_chi_cal, "df": hl_dof_cal, "P_value": hl_p_cal},
 ]).to_csv(os.path.join(RESULT_DIR, "blinded_hosmer_lemeshow.csv"), index=False, float_format="%.4f")
 
@@ -897,7 +897,7 @@ cal_curves = [
     {"label": f"Blinded {SET2_NAME}", "y_true": y_blind, "y_prob": blind_prob_cal,
      "color": COLOR_CAL, "hl_p": hl_p_cal},
 ]
-fig = plot_calibration_reference(cal_curves, f"Blinded ({model_name})")
+fig = plot_calibration_reference(cal_curves, f"Prediction-locked ({model_name})")
 save_figure(fig, "blind_calibration")
 print("  [2/6] Calibration saved")
 
@@ -906,7 +906,7 @@ prev_blind = float(np.mean(y_blind))
 dca_curves = [
     {"label": SET2_NAME, "y_true": y_blind, "y_prob": blind_prob_cal, "color": COLOR_CAL},
 ]
-fig = plot_dca_reference(dca_curves, prev_blind, f"Blinded ({model_name})", primary_idx=0)
+fig = plot_dca_reference(dca_curves, prev_blind, f"Prediction-locked ({model_name})", primary_idx=0)
 save_figure(fig, "blind_dca")
 print("  [3/6] DCA saved")
 
@@ -959,7 +959,7 @@ print("  [6/6] Probability distribution saved")
 # =============================================================================
 lines = []
 lines.append("=" * 70)
-lines.append("Blinded Cohort External Validation Report")
+lines.append("Prediction-locked Cohort External Validation Report")
 lines.append("=" * 70)
 lines.append(f"Temporal strategy: {TEMPORAL_MODE}")
 if TEMPORAL_MODE == "merge":

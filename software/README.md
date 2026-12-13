@@ -81,9 +81,10 @@ and validation cohorts were stored — so that derived values reproduce the mode
 | Derivation cohort | 649 patients, 314 events (overall 1,217 patients across four cohorts) |
 | Apparent AUC | 0.8112 |
 | Out-of-fold AUC (nested CV, first repeat) | 0.7969 (95 % CI 0.7610–0.8277); out-of-fold Brier 0.1839 |
-| Repeat-averaged AUC | 0.7919 (SD 0.0048; range 0.785–0.800) |
+| Repeat-averaged AUC, selected model (ten repeats) | 0.7919 (SD 0.0048; range 0.785–0.800) |
+| Procedure-level AUC, ten-repeat mean (95 % CI) | 0.756 (0.726–0.787); see `08_Revision_Statistics.py` |
 | Brier score (apparent) | 0.1780 |
-| External AUC | temporal 0.699 (0.624–0.776), geographical 0.745 (0.665–0.811), prediction-locked 0.713 (0.646–0.782) |
+| External AUC | temporal calibration 0.699 (0.624–0.776), cross-hospital validation 0.745 (0.665–0.811), prediction-locked 0.713 (0.646–0.782) |
 | Decision cut-off | raw 0.5069 / calibrated 0.4185 |
 
 The fitted equation on the standardized scale is
@@ -118,9 +119,11 @@ python tools/screenshot_tiff.py   # 600-dpi TIFF of the main window for the figu
 probabilities before writing `core/model_params.py` (apparent AUC 0.8112, Brier 0.1780).
 `tools/test_parity.py` feeds every patient of the four cohorts through the same entry point as the
 GUI (SBP/DBP → MAP/PPI → preprocessing → linear model) and compares the result with the saved
-probabilities; the maximum absolute deviation is 5.0 × 10⁻⁷, which is the rounding of the stored
-CSV values. Patients with a missing predictor differ by up to 0.06 because the interface imputes
-with the cohort median while the pipeline used iterative random-forest imputation.
+probabilities; for complete cases the maximum absolute deviation is 5.0 × 10⁻⁷, which is the rounding
+of the stored CSV values. The 24 patients with a missing predictor differ by up to 0.07 because the
+interface imputes with the derivation median while the pipeline used iterative random-forest
+imputation; their per-cohort difference distribution is written to
+`Revision Statistics/parity_missing_input_differences.csv`.
 
 ## 5. Source layout
 
@@ -201,6 +204,8 @@ PPI 0.40），填补项会在提示条、结果表与导出 CSV 中标注。
 仅属“少见”的取值（超出建模人群范围）只给黄色提示，仍然出结果并注明属外推。
 
 **复现**：`python tools/export_model.py` 重建模型并自校验；`python tools/test_parity.py`
-对四个队列共 1217 例逐例比对，完整病例最大偏差 5.0×10⁻⁷。
+对四个队列共 1217 例逐例比对：完整病例最大偏差 5.0×10⁻⁷；24 例存在缺失输入者因插补方式不同
+（界面用推导队列中位数，管线用迭代随机森林）偏差可达 0.07，逐队列分布写入
+`Revision Statistics/parity_missing_input_differences.csv`。
 
 **边界**：仅用于已转诊 CTA 人群的研究性辅助；9 个变量不含影像特征，模型不读片。
