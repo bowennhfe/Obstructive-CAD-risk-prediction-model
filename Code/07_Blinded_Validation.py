@@ -627,7 +627,7 @@ if _n_missing > 0:
 print(f"\nBlinded raw: {blind_raw.shape}")
 y_blind = blind_raw["label"].values.astype(np.int32)
 X_blind = transform_raw_cohort(blind_raw, pp, feature_cols).values.astype(np.float64)
-print(f"Blinded transformed: {X_blind.shape}, Pos/Neg: {np.sum(y_blind==1)}/{np.sum(y_blind==0)}")
+print(f"Prediction-locked transformed: {X_blind.shape}, Pos/Neg: {np.sum(y_blind==1)}/{np.sum(y_blind==0)}")
 
 # --- train model on Derivation only ---
 print(f"\n=== Training Final Model: {model_name} (Derivation only) ===")
@@ -789,7 +789,7 @@ def _row(cohort, status, n, events, m, auc_est):
     r.update(m)
     return r
 summary = pd.DataFrame([
-    _row("Blinded", SET2_NAME, len(y_blind), int(np.sum(y_blind == 1)),
+    _row("Prediction-locked", SET2_NAME, len(y_blind), int(np.sum(y_blind == 1)),
          m_blind_cal, "Derivation + Temporal training set" if TEMPORAL_MODE == "merge"
          else "Bootstrap mean (calibrated probs)"),
 ])
@@ -894,7 +894,7 @@ print("  [1/6] ROC saved")
 
 # (2) Calibration — 第二套结果（参考 05 风格）
 cal_curves = [
-    {"label": f"Blinded {SET2_NAME}", "y_true": y_blind, "y_prob": blind_prob_cal,
+    {"label": f"Prediction-locked {SET2_NAME}", "y_true": y_blind, "y_prob": blind_prob_cal,
      "color": COLOR_CAL, "hl_p": hl_p_cal},
 ]
 fig = plot_calibration_reference(cal_curves, f"Prediction-locked ({model_name})")
@@ -981,7 +981,7 @@ lines.append("")
 lines.append(f"[Cohorts] Derivation n={len(y_der)} (events={int(np.sum(y_der==1))}); "
              f"Temporal n={len(y_temp)} (events={int(np.sum(y_temp==1))}, "
              f"{'training' if TEMPORAL_MODE == 'merge' else 'calibration only'}); "
-             f"Blinded n={len(y_blind)} (events={int(np.sum(y_blind==1))}, "
+             f"Prediction-locked n={len(y_blind)} (events={int(np.sum(y_blind==1))}, "
              f"prevalence={np.mean(y_blind):.3f})")
 lines.append("")
 lines.append("[Discrimination — Blinded]")
