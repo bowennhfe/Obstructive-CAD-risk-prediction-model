@@ -261,6 +261,15 @@ def run_baselines(n_repeats, n_boot):
 
 
 # --------------------------------------------------------------------------- 二、亚组
+def _hospital_col(df):
+    """可选：若队列文件含医院/中心标识列，则返回列名（P1-14 一旦提供归属即可分层）。"""
+    for c in df.columns:
+        lc = str(c).lower()
+        if lc in ("hospital", "site", "center", "centre") or "医院" in str(c):
+            return c
+    return None
+
+
 def load_cohort_preds():
     out = {}
     p = os.path.join(DEV_DIR, f"predicted_probabilities_L2_LR_geographical.csv")
@@ -272,13 +281,22 @@ def load_cohort_preds():
             d["ID"] = raw_geo["ID"].to_numpy()
             for c in ("age", "gender", "hypertension"):
                 d[c] = raw_geo[c].to_numpy()
+            h = _hospital_col(raw_geo)
+            if h:
+                d["_hospital"] = raw_geo[h].to_numpy()
         out["cross-hospital validation cohort"] = d
     p2 = os.path.join(LOCK_DIR, "blinded_predictions.csv")
     raw_lock = pd.read_csv(os.path.join(BASE_DIR, "blinded cohort.csv"))
     if os.path.exists(p2):
         d = pd.read_csv(p2).rename(columns={"label": "y_true",
                                             "prob_blind_recalibrated": "y_pred"})
-        d = d.merge(raw_lock[["ID", "age", "gender", "hypertension"]], on="ID", how="left")
+        keep = ["ID", "age", "gender", "hypertension"]
+        h = _hospital_col(raw_lock)
+        if h:
+            keep.append(h)
+        d = d.merge(raw_lock[keep], on="ID", how="left")
+        if h:
+            d = d.rename(columns={h: "_hospital"})
         out["prediction-locked cohort"] = d
     return out
 
@@ -301,6 +319,9 @@ def run_subgroups(n_boot):
             age = d["age"].astype(float)
             band = np.where(age < 60, "<60", np.where(age < 75, "60-74", ">=75"))
             strata.append(("age", band, age >= 75))
+        if "_hospital" in d and d["_hospital"].notna().any():
+            hosp = d["_hospital"].astype(str)
+            strata.append(("hospital", hosp, hosp == hosp.iloc[0]))
 
         for var, labels, group_bin in strata:
             for level in sorted(set(labels)):

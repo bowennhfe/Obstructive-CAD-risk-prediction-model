@@ -158,6 +158,16 @@ COLORBLIND_PALETTE = {
 }
 COHORT_FALLBACK_COLORS = ["#d62728", "#9467bd", "#8c564b"]  # 仅当出现第4+队列时使用
 
+# P0-3：图内标签用短名（表与 CSV 保留全称），避免多面板图例过宽
+COHORT_SHORT = {
+    "Temporal calibration cohort": "Temporal calibration",
+    "Cross-hospital validation cohort": "Cross-hospital validation",
+}
+
+
+def cohort_short(name):
+    return COHORT_SHORT.get(name, name)
+
 # --- User-specified model ---
 # Set to None to auto-use recommended model; or set to e.g. "L2_LR", "RF", etc.
 # Command-line override: python 05_Model_Development.py --model SVM
@@ -568,13 +578,13 @@ def plot_roc_curves(preds_dict, model_name, result_dir, nested_cv_auc=None, nest
             ci_low = nested_cv_ci_lower if nested_cv_ci_lower is not None else np.nan
             ci_high = nested_cv_ci_upper if nested_cv_ci_upper is not None else np.nan
             if not np.isnan(ci_low) and not np.isnan(ci_high):
-                label = f"{cohort} (AUC={auc_mean:.3f}, 95% CI {ci_low:.3f}-{ci_high:.3f})"
+                label = f"{cohort_short(cohort)} (AUC={auc_mean:.3f}, 95% CI {ci_low:.3f}-{ci_high:.3f})"
             else:
-                label = f"{cohort} (AUC={auc_mean:.3f})"
+                label = f"{cohort_short(cohort)} (AUC={auc_mean:.3f})"
         else:
             y_true_plot, y_prob_plot = y_true, y_prob
             auc_mean, auc_lo, auc_hi = bootstrap_auc_ci(y_true_plot, y_prob_plot)
-            label = f"{cohort} (AUC={auc_mean:.3f}, 95% CI {auc_lo:.3f}-{auc_hi:.3f})"
+            label = f"{cohort_short(cohort)} (AUC={auc_mean:.3f}, 95% CI {auc_lo:.3f}-{auc_hi:.3f})"
         fpr, tpr, _ = roc_curve(y_true_plot, y_prob_plot)
         ax.plot(fpr, tpr, lw=1.8, color=colors[cohort], label=label)
 
@@ -694,7 +704,7 @@ def plot_pr_curves(preds_dict, metrics_dict, model_name, result_dir, preds_dict_
         auprc_hi = m.get("AUPRC_CI_Upper", np.nan)
         # Derivation 曲线与 AUPRC 均为 raw apparent 口径（PR 曲线对概率平移不敏感，
         # 与 ROC 的 nested-CV 口径不同），图例需显式标注以免与 ROC 图混淆。
-        tag = f"{cohort} (apparent)" if cohort == "Derivation" else cohort
+        tag = f"{cohort} (apparent)" if cohort == "Derivation" else cohort_short(cohort)
         if not np.isnan(auprc_lo) and not np.isnan(auprc_hi):
             label = f"{tag} (AUPRC={auprc:.3f}, {auprc_lo:.3f}-{auprc_hi:.3f})"
         else:
@@ -755,7 +765,7 @@ def plot_calibration_curves(preds_dict, preds_dict_raw, model_name, hl_results, 
         hl_p = hl_results.get(cohort, {}).get("p", np.nan)
         brier_val = brier_score_loss(y_true, y_prob)
         # Derivation 为 apparent raw 口径，图例明确标注
-        cohort_tag = f"{cohort} (apparent)" if cohort == "Derivation" else cohort
+        cohort_tag = f"{cohort} (apparent)" if cohort == "Derivation" else cohort_short(cohort)
         # 外部队列曲线用 calibrated 概率（Brier 同口径），而 HL 检验固定基于 raw 概率，
         # 图例必须标注 "(raw)"，避免读者误以为两者同一口径。
         hl_tag = "HL p" if cohort == "Derivation" else "HL p(raw)"
@@ -781,7 +791,7 @@ def plot_calibration_curves(preds_dict, preds_dict_raw, model_name, hl_results, 
                 y_true_raw, y_prob_raw, n_bins=n_bins, strategy="quantile"
             )
             brier_raw = brier_score_loss(y_true_raw, y_prob_raw)
-            label_raw = f"{cohort} raw (Brier={brier_raw:.3f})"
+            label_raw = f"{cohort_short(cohort)} raw (Brier={brier_raw:.3f})"
             ax.plot(prob_pred_raw, prob_true_raw, "s--", color=colors[cohort],
                     markersize=5, lw=1.0, markerfacecolor="white",
                     markeredgewidth=1.0, alpha=0.7, label=label_raw)
@@ -1122,7 +1132,7 @@ def plot_radar_chart(metrics_dict, model_name, result_dir, title_prefix="AB_Scor
         values += values[:1]
         ax.fill(angles, values, alpha=0.12, color=colors[cohort])
         ax.plot(angles, values, "o-", color=colors[cohort], lw=2.0,
-                markersize=6, label=cohort)
+                markersize=6, label=cohort_short(cohort))
         # Annotate specific values at vertices
         for j, (angle, val) in enumerate(zip(angles[:-1], values[:-1])):
             ax.annotate(f"{val:.2f}", xy=(angle, val),
@@ -1382,7 +1392,7 @@ def plot_confusion_matrices(preds_dict, model_name, cutoff, result_dir, nested_c
                     xticklabels=["Pred 0", "Pred 1"],
                     yticklabels=["True 0", "True 1"],
                     cbar=False, annot_kws={"size": FONT_LABEL})
-        axes[i].set_title(f"{cohort}\n(cutoff={cuf:.3f})", fontsize=FONT_TITLE)
+        axes[i].set_title(f"{cohort_short(cohort)}\n(cutoff={cuf:.3f})", fontsize=FONT_TITLE)
         axes[i].set_xlabel("Predicted")
         axes[i].set_ylabel("Actual")
 
